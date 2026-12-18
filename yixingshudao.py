@@ -43,9 +43,12 @@ HWUP = os.getenv('SDJ_HWUP', '2026-12-10')
 TENANT_ID = os.getenv('SDJ_TENANT_ID', '1')
 TIMEOUT = int(os.getenv('SDJ_TIMEOUT', '20') or 20)
 
-# 更新源写死，不走环境变量
+# 更新源写死，不走环境变量；版本号读仓库里的 version.json
 UPDATE_REPO = 'Doraemon-6/doraemon-ql'
 UPDATE_BRANCH = 'main'
+RAW_BASE = 'https://raw.githubusercontent.com/{}/{}/'.format(UPDATE_REPO, UPDATE_BRANCH)
+CONFIG_URL = RAW_BASE + 'version.json'
+SCRIPT_URL = RAW_BASE + 'yixingshudao.py'
 UPDATE_RAW_URL = (os.getenv('SDJ_RAW_URL') or '').strip()
 UPDATE_TOKEN = (os.getenv('SDJ_GITHUB_TOKEN') or '').strip()
 
@@ -151,6 +154,17 @@ def fmt_duration(seconds):
     return '{} 分 {} 秒'.format(seconds // 60, seconds % 60)
 
 
+def fmt_points(value):
+    """积分去掉多余小数：3070.0 → 3070。"""
+    if value is None:
+        return '—'
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return str(value)
+    return str(int(num)) if num == int(num) else '{:.2f}'.format(num)
+
+
 # ---------------- 自动更新 ----------------
 
 def version_tuple(text):
@@ -158,13 +172,34 @@ def version_tuple(text):
     return tuple(int(x) for x in nums[:3]) if nums else (0,)
 
 
-def update_source():
+def load_remote():
+    """读取远端版本信息，返回 (版本, 脚本地址, 说明, 错误)。"""
     if UPDATE_RAW_URL:
-        return UPDATE_RAW_URL
-    if UPDATE_REPO:
-        return 'https://raw.githubusercontent.com/{}/{}/yixingshudao.py'.format(
-            UPDATE_REPO.strip('/'), UPDATE_BRANCH)
-    return ''
+        try:
+            text = fetch_remote(UPDATE_RAW_URL)
+        except Exception as e:
+            return None, '', '', '拉取失败：{}: {}'.format(type(e).__name__, e)
+        m = re.search(r"__version__\s*=\s*['\"]([^'\"]+)['\"]", text)
+        if not m:
+            return None, '', '', '远端文件里找不到 __version__'
+        return m.group(1), UPDATE_RAW_URL, '', ''
+
+    try:
+        cfg = json.loads(fetch_remote(CONFIG_URL))
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return None, '', '', 'version.json 不存在（HTTP 404）'
+        return None, '', '', '读取 version.json 失败：HTTP {}'.format(e.code)
+    except Exception as e:
+        return None, '', '', '读取 version.json 失败：{}: {}'.format(type(e).__name__, e)
+    if not isinstance(cfg, dict):
+        return None, '', '', 'version.json 不是合法的 JSON 对象'
+    version = str(cfg.get('version') or '').strip()
+    if not version:
+        return None, '', '', 'version.json 缺少 version 字段'
+    url = str(cfg.get('url') or '').strip() or SCRIPT_URL
+    note = str(cfg.get('note') or '').strip()
+    return version, url, note, ''
 
 
 def fetch_remote(url):
@@ -176,33 +211,43 @@ def fetch_remote(url):
 
 
 def check_update(write=True, force=False):
-    url = update_source()
-    if not url:
-        say(paint('✗ 更新源地址为空，跳过更新检查', '31'))
-        return 2
+    say(' ' + paint('检查更新 · 当前 v{}'.format(__version__), '1'))
+    if UPDATE_RAW_URL:
+        source = cut(UPDATE_RAW_URL, WIDTH - 5)
+    else:
+        source = cut('{} · {} · version.json'.format(UPDATE_REPO, UPDATE_BRANCH), WIDTH - 5)
+    say(paint(' 源 ' + source, '2'))
 
-    say('检查更新 · 当前 v{}'.format(__version__))
-    say(paint(' 源 {}'.format(url), '2'))
+    remote_version, script_url, note, err = load_remote()
+    if err:
+        say(paint(' ✗ ' + err, '31'))
+        return 1
+    if note:
+        say(paint(' 说明 ' + cut(note, WIDTH - 6), '2'))
+
+    if not force and version_tuple(remote_version) <= version_tuple(__version__):
+        say(paint(' ✓ 已是最新版本 v{}'.format(__version__), '32'))
+        return 0
+
+    if not write:
+        say(paint(' ↑ 有新版 v{}（当前 v{}），加 --update 即可更新'.format(
+            remote_version, __version__), '33'))
+        return 0
+
     try:
-        text = fetch_remote(url)
+        text = fetch_remote(script_url)
     except Exception as e:
-        say(paint('✗ 拉取失败：{}: {}'.format(type(e).__name__, e), '31'))
+        say(paint('✗ 脚本下载失败：{}: {}'.format(type(e).__name__, e), '31'))
         return 1
 
     m = re.search(r"__version__\s*=\s*['\"]([^'\"]+)['\"]", text)
     if not m:
-        say(paint('✗ 远端文件里找不到 __version__，放弃更新', '31'))
+        say(paint('✗ 下载到的脚本里找不到 __version__，放弃更新', '31'))
         return 1
-    remote_version = m.group(1)
-
-    if not force and version_tuple(remote_version) <= version_tuple(__version__):
-        say(paint('✓ 已是最新版本 v{}'.format(__version__), '32'))
-        return 0
-
-    if not write:
-        say(paint('↑ 有新版 v{}（当前 v{}），加 --update 即可更新'.format(
-            remote_version, __version__), '33'))
-        return 0
+    if m.group(1) != remote_version:
+        say(paint('✗ 版本对不上：version.json 写 {}，脚本里是 {}，放弃更新'.format(
+            remote_version, m.group(1)), '31'))
+        return 1
 
     path = os.path.abspath(__file__)
     tmp = path + '.new'
@@ -223,8 +268,8 @@ def check_update(write=True, force=False):
             pass
         return 1
 
-    say(paint('✓ 已更新 v{} → v{}，旧版备份在 yixingshudao.py.bak'.format(
-        __version__, remote_version), '32'))
+    say(paint('✓ 已更新 v{} → v{}，旧版备份在 {}'.format(
+        __version__, remote_version, os.path.basename(path) + '.bak'), '32'))
     return 0
 
 
@@ -344,6 +389,16 @@ def fetch_profile(headers):
     return {}
 
 
+def fetch_points(headers):
+    """查当前积分，失败返回 None，不影响签到结果。"""
+    status, data, _ = http_json('GET', '/benefit/user-points/current', headers)
+    if status == 200 and isinstance(data, dict):
+        info = data.get('data')
+        if isinstance(info, dict):
+            return info
+    return None
+
+
 # ---------------- 单个账号 ----------------
 
 def print_head(index, name):
@@ -358,7 +413,7 @@ def run_account(token, index):
     payload = jwt_payload(token)
     openid = payload.get('open_id')
     result = {'name': pick_name(payload, {}, index), 'ok': False, 'msg': '',
-              'days': None, 'round': None, 'points': None}
+              'days': None, 'round': None, 'points': None, 'balance': None}
 
     exp = payload.get('exp')
     if isinstance(exp, int) and exp < int(time.time()):
@@ -417,6 +472,12 @@ def run_account(token, index):
             result['round'] = today[0].get('roundDay')
         say(paint('    连续签到 {} 天'.format(
             result['days'] if result['days'] is not None else '-'), '2'))
+
+    time.sleep(random.uniform(1.0, 2.0))
+    points = fetch_points(headers)
+    if points is not None:
+        result['balance'] = points.get('totalBalance')
+        say(paint('    当前积分 {}'.format(fmt_points(result['balance'])), '2'))
     return result
 
 
@@ -426,7 +487,7 @@ def print_summary(results, seconds):
     ok = [r for r in results if r['ok']]
     bad = [r for r in results if not r['ok']]
     name_w = max([dwidth('账号')] + [dwidth(r['name']) for r in results]) + 2
-    table_mode = (7 + name_w + 8 + 7 + 5) <= WIDTH
+    table_mode = (7 + name_w + 8 + 7 + 7 + 9) <= WIDTH
 
     say()
     rule()
@@ -437,17 +498,18 @@ def print_summary(results, seconds):
     say()
 
     if table_mode:
-        say(paint(' 状态  ' + pad('账号', name_w) + pad('连续', 8) + pad('本轮', 7) + '积分', '1'))
+        say(paint(' 状态  ' + pad('账号', name_w) + pad('连续', 8) + pad('本轮', 7) + pad('今日', 7) + '余额', '1'))
         for r in results:
             if r['ok']:
                 say(' ' + paint('✓', '32') + '     '
                     + pad(r['name'], name_w)
                     + pad('{} 天'.format(r['days']) if r['days'] is not None else '—', 8)
                     + pad(r['round'] if r['round'] is not None else '—', 7)
-                    + '+{}'.format(r['points'] if r['points'] is not None else '—'))
+                    + pad('+{}'.format(r['points'] if r['points'] is not None else '—'), 7)
+                    + fmt_points(r['balance']))
             else:
                 say(' ' + paint('✗', '31') + '     '
-                    + pad(r['name'], name_w) + pad('—', 8) + pad('—', 7) + '—')
+                    + pad(r['name'], name_w) + pad('—', 8) + pad('—', 7) + pad('—', 7) + '—')
         if bad:
             say()
             say(paint(' 失败原因', '1'))
@@ -459,14 +521,20 @@ def print_summary(results, seconds):
             if r['ok']:
                 say(' ' + paint('✓', '32') + ' ' + paint(cut(r['name'], WIDTH - 3), '1'))
                 say('    ' + fit([
-                    '连续 {} 天 · 第 {} 天 · +{} 积分'.format(
+                    '连续 {} 天 · 第 {} 天 · +{} · 余额 {}'.format(
                         r['days'] if r['days'] is not None else '—',
                         r['round'] if r['round'] is not None else '—',
-                        r['points'] if r['points'] is not None else '—'),
-                    '连续{}天 · 第{}天 · +{}'.format(
+                        r['points'] if r['points'] is not None else '—',
+                        fmt_points(r['balance'])),
+                    '连续{}天 · 第{}天 · +{} · 余{}'.format(
                         r['days'] if r['days'] is not None else '—',
                         r['round'] if r['round'] is not None else '—',
-                        r['points'] if r['points'] is not None else '—'),
+                        r['points'] if r['points'] is not None else '—',
+                        fmt_points(r['balance'])),
+                    '连续{}天 +{} 余{}'.format(
+                        r['days'] if r['days'] is not None else '—',
+                        r['points'] if r['points'] is not None else '—',
+                        fmt_points(r['balance'])),
                 ]))
             else:
                 say(' ' + paint('✗', '31') + ' ' + paint(cut(r['name'], WIDTH - 3), '1'))
