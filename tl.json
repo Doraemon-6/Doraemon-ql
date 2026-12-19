@@ -1,0 +1,23 @@
+{
+  "resources": {
+    "github": "https://github.com/Doraemon-6/Doraemon-ql.git",
+    "homepage": "http://tfapi.cn/"
+  },
+  "community": {
+    "qq_channel": {
+      "url": "https://pd.qq.com/s/btv4bw7av",
+      "description": "技术交流、资源分享"
+    },
+    "telegram_channel": "https://t.me/TLtoulu"
+  },
+  "contact": {
+    "wechat_official_account": "哆啦A梦的藏宝箱",
+    "personal_wechat": "TWLW06",
+    "email": "3288588344@qq.com",
+  },
+  "services": {
+    "submission": "项目投稿",
+    "paid_service": "代搭建代挂机器人一条龙"
+  },
+  "author_note": "我没有任何义务免费帮你解决问题，可寻找热心群友或者自行尝试"
+}
