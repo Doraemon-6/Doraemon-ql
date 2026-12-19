@@ -1,7 +1,9 @@
 {
-  "name": "yixingshudao",
-  "version": "1.0.1",
-  "url": "https://raw.githubusercontent.com/Doraemon-6/doraemon-ql/main/yixingshudao.py",
-  "updated": "2026-12-19",
-  "note": "增加积分功能"
+  "yixingshudao": {
+    "name": "yixingshudao",
+    "version": "1.0.1",
+    "url": "https:\/\/raw.githubusercontent.com\/Doraemon-6\/doraemon-ql\/main\/yixingshudao.py",
+    "updated": "2026-12-19",
+    "note": "增加积分功能"
+  }
 }
