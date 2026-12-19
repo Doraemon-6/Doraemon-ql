@@ -1,0 +1,719 @@
+# -*- coding: utf-8 -*-
+"""
+易行蜀道签到
+
+接口  ：POST https://sdjtsjf.shudaodsj.com/api/benefit/check-in/user/submit
+说明  ：同一天重复提交只会返回当天已有的签到记录，不会重复发积分，
+        所以脚本一天跑多次是安全的。
+依赖  ：无（仅标准库）
+
+环境变量
+--------
+SDJTSJF_TOKEN   必填。账号令牌（抓包里的 Authorization: Bearer xxx 的 xxx 部分）。
+                多账号用 @ 或 # 分割，例如：token1@token2#token3
+SDJ_DELAY_MIN   可选。账号之间的最小随机延迟（秒），默认 8
+SDJ_DELAY_MAX   可选。账号之间的最大随机延迟（秒），默认 25
+SDJ_TIMEOUT     可选。单次请求超时（秒），默认 20
+
+自动更新
+--------
+python3 yixingshudao.py --update   # 有新版就下载替换，没有就提示已是最新
+python3 yixingshudao.py --check    # 只检查不写入
+python3 yixingshudao.py --update --force   # 版本号相同也强制覆盖
+
+青龙用法：把本文件放到脚本目录，定时任务填 `task yixingshudao.py`
+"""
+
+import os
+import re
+import sys
+import json
+import time
+import base64
+import random
+import shutil
+import unicodedata
+import importlib.util
+import subprocess
+import urllib.error
+import urllib.request
+
+__version__ = '1.0.2'
+
+API_BASE = os.getenv('SDJ_API_BASE', 'https://sdjtsjf.shudaodsj.com/api').rstrip('/')
+APPID = os.getenv('SDJ_APPID', 'wxae3aa873b2dfd3b9')
+HWUP = os.getenv('SDJ_HWUP', '2026-12-10')
+TENANT_ID = os.getenv('SDJ_TENANT_ID', '1')
+TIMEOUT = int(os.getenv('SDJ_TIMEOUT', '20') or 20)
+
+# 更新源写死，不走环境变量；版本号读仓库里的 version.json
+UPDATE_REPO = 'Doraemon-6/doraemon-ql'
+UPDATE_BRANCH = 'main'
+RAW_BASE = 'https://raw.githubusercontent.com/{}/{}/'.format(UPDATE_REPO, UPDATE_BRANCH)
+CONFIG_URL = RAW_BASE + 'version.json'
+SCRIPT_URL = RAW_BASE + 'yixingshudao.py'
+NOTICE_URL = RAW_BASE + 'notice.json'
+NOTICE_FLAG = os.path.join(os.path.dirname(os.path.abspath(__file__)), '.notice_version')
+UPDATE_RAW_URL = (os.getenv('SDJ_RAW_URL') or '').strip()
+UPDATE_TOKEN = (os.getenv('SDJ_GITHUB_TOKEN') or '').strip()
+
+# 依赖清单（与文件头、requirements.txt 保持一致）
+REQUIRED_DEPS = {}
+OPTIONAL_DEPS = {'notify': None}
+
+UA = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) '
+      'Chrome/144.0.0.0 Safari/537.36 MicroMessenger/7.0.20.1781(0x6700143B) NetType/WIFI '
+      'MiniProgramEnv/Windows WindowsWechat/WMPF WindowsWechat(0x63090a13) '
+      'UnifiedPCWindowsWechat(0xf254210b) XWEB/26318')
+
+
+# ---------------- 输出样式 ----------------
+
+def _use_color():
+    if os.getenv('NO_COLOR') or not sys.stdout.isatty():
+        return False
+    if os.name == 'nt':
+        try:
+            import ctypes
+            kernel32 = ctypes.windll.kernel32
+            kernel32.SetConsoleMode(kernel32.GetStdHandle(-11), 7)
+        except Exception:
+            return False
+    return True
+
+
+COLOR = _use_color()
+
+
+def term_width():
+    """终端宽度：优先 SDJ_WIDTH / COLUMNS，其次真实终端，最后按 80 算。"""
+    for name in ('SDJ_WIDTH', 'COLUMNS'):
+        raw = (os.getenv(name) or '').strip()
+        if raw.isdigit():
+            return max(24, min(int(raw), 120))
+    try:
+        width = shutil.get_terminal_size(fallback=(80, 24)).columns
+    except Exception:
+        width = 80
+    return max(24, min(width, 120))
+
+
+WIDTH = term_width()
+CIRCLED = '①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳'
+
+
+def paint(text, code):
+    return '\033[{}m{}\033[0m'.format(code, text) if COLOR else text
+
+
+def say(text=''):
+    print(text, flush=True)
+
+
+def rule():
+    say(paint('─' * max(20, min(WIDTH, 60)), '2'))
+
+
+def dwidth(text):
+    """中文字符按两格算，保证表格对齐。"""
+    return sum(2 if unicodedata.east_asian_width(ch) in ('W', 'F') else 1 for ch in str(text))
+
+
+def pad(text, width):
+    text = str(text)
+    return text + ' ' * max(0, width - dwidth(text))
+
+
+def cut(text, width):
+    """按显示宽度截断，超出补省略号。"""
+    text = str(text)
+    if dwidth(text) <= width:
+        return text
+    out, used = '', 0
+    for ch in text:
+        step = 2 if unicodedata.east_asian_width(ch) in ('W', 'F') else 1
+        if used + step > max(1, width - 1):
+            break
+        out += ch
+        used += step
+    return out + '…'
+
+
+def fit(candidates):
+    """从宽到窄挑第一个当前宽度放得下的写法。"""
+    for text in candidates:
+        if dwidth(text) <= WIDTH - 3:
+            return text
+    return candidates[-1]
+
+
+def mark(index):
+    return CIRCLED[index - 1] if 1 <= index <= 20 else '({})'.format(index)
+
+
+def now_text():
+    return time.strftime('%Y-%m-%d %H:%M:%S')
+
+
+def fmt_duration(seconds):
+    seconds = int(round(seconds))
+    if seconds < 60:
+        return '{} 秒'.format(seconds)
+    return '{} 分 {} 秒'.format(seconds // 60, seconds % 60)
+
+
+def fmt_points(value):
+    if value is None:
+        return '—'
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return str(value)
+    return str(int(num)) if num == int(num) else '{:.2f}'.format(num)
+
+
+# ---------------- 依赖自检 ----------------
+
+def _ensure_deps(deps, optional=False):
+    """检查并安装缺失依赖，返回是否全部可用。"""
+    missing = []
+    for mod, pkg in deps.items():
+        if importlib.util.find_spec(mod) is None:
+            missing.append((mod, pkg or mod))
+    if not missing:
+        return True
+
+    for mod, pkg in missing:
+        say('… 缺少依赖 {}，正在安装 {}'.format(mod, pkg))
+        try:
+            subprocess.check_call(
+                [sys.executable, '-m', 'pip', 'install', '--quiet', pkg],
+                stdout=subprocess.DEVNULL,
+            )
+        except Exception:
+            try:
+                subprocess.check_call(
+                    [sys.executable, '-m', 'pip', 'install', '--quiet', '--user', pkg],
+                    stdout=subprocess.DEVNULL,
+                )
+            except Exception as e:
+                if optional:
+                    say('  可选依赖 {} 安装失败：{}'.format(pkg, e))
+                    continue
+                say('✗ 依赖 {} 安装失败：{}'.format(pkg, e))
+                return False
+
+    still = [m for m in deps if importlib.util.find_spec(m) is None]
+    if still:
+        if optional:
+            say('  可选依赖仍缺失：{}'.format(', '.join(still)))
+            return True
+        say('✗ 依赖仍缺失：{}'.format(', '.join(still)))
+        return False
+    return True
+
+
+def ensure_deps():
+    """启动时依赖自检：必选缺了退出，可选缺了警告。"""
+    if not _ensure_deps(REQUIRED_DEPS, optional=False):
+        return False
+    _ensure_deps(OPTIONAL_DEPS, optional=True)
+    return True
+
+
+# ---------------- 自动更新 ----------------
+
+def version_tuple(text):
+    nums = re.findall(r'\d+', str(text))
+    return tuple(int(x) for x in nums[:3]) if nums else (0,)
+
+
+def fetch_remote(url):
+    req = urllib.request.Request(url, headers={'User-Agent': UA, 'Cache-Control': 'no-cache'})
+    if UPDATE_TOKEN and 'github' in url:
+        req.add_header('Authorization', 'Bearer ' + UPDATE_TOKEN)
+    with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+        return resp.read().decode('utf-8', 'replace')
+
+
+def load_remote():
+    """读取远端版本信息，返回 (版本, 脚本地址, 说明, 错误)。"""
+    if UPDATE_RAW_URL:
+        try:
+            text = fetch_remote(UPDATE_RAW_URL)
+        except Exception as e:
+            return None, '', '', '拉取失败：{}: {}'.format(type(e).__name__, e)
+        m = re.search(r"__version__\s*=\s*['\"]([^'\"]+)['\"]", text)
+        if not m:
+            return None, '', '', '远端文件里找不到 __version__'
+        return m.group(1), UPDATE_RAW_URL, '', ''
+
+    try:
+        cfg = json.loads(fetch_remote(CONFIG_URL))
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return None, '', '', 'version.json 不存在（HTTP 404）'
+        return None, '', '', '读取 version.json 失败：HTTP {}'.format(e.code)
+    except Exception as e:
+        return None, '', '', '读取 version.json 失败：{}: {}'.format(type(e).__name__, e)
+    if not isinstance(cfg, dict):
+        return None, '', '', 'version.json 不是合法的 JSON 对象'
+    version = str(cfg.get('version') or '').strip()
+    if not version:
+        return None, '', '', 'version.json 缺少 version 字段'
+    url = str(cfg.get('url') or '').strip() or SCRIPT_URL
+    note = str(cfg.get('note') or '').strip()
+    return version, url, note, ''
+
+
+def check_update(write=True, force=False):
+    say(' ' + paint('检查更新 · 当前 v{}'.format(__version__), '1'))
+    if UPDATE_RAW_URL:
+        source = cut(UPDATE_RAW_URL, WIDTH - 5)
+    else:
+        source = cut('{} · {} · version.json'.format(UPDATE_REPO, UPDATE_BRANCH), WIDTH - 5)
+    say(paint(' 源 ' + source, '2'))
+
+    remote_version, script_url, note, err = load_remote()
+    if err:
+        say(paint(' ✗ ' + err, '31'))
+        return 1
+    if note:
+        say(paint(' 说明 ' + cut(note, WIDTH - 6), '2'))
+
+    if not force and version_tuple(remote_version) <= version_tuple(__version__):
+        say(paint(' ✓ 已是最新版本 v{}'.format(__version__), '32'))
+        return 0
+
+    if not write:
+        say(paint(' ↑ 有新版 v{}（当前 v{}），加 --update 即可更新'.format(
+            remote_version, __version__), '33'))
+        return 0
+
+    try:
+        text = fetch_remote(script_url)
+    except Exception as e:
+        say(paint('✗ 脚本下载失败：{}: {}'.format(type(e).__name__, e), '31'))
+        return 1
+
+    m = re.search(r"__version__\s*=\s*['\"]([^'\"]+)['\"]", text)
+    if not m:
+        say(paint('✗ 下载到的脚本里找不到 __version__，放弃更新', '31'))
+        return 1
+    if m.group(1) != remote_version:
+        say(paint('✗ 版本对不上：version.json 写 {}，脚本里是 {}，放弃更新'.format(
+            remote_version, m.group(1)), '31'))
+        return 1
+
+    path = os.path.abspath(__file__)
+    tmp = path + '.new'
+    try:
+        with open(tmp, 'wb') as f:
+            f.write(text.encode('utf-8'))
+        shutil.copyfile(path, path + '.bak')
+        os.replace(tmp, path)
+        try:
+            os.chmod(path, 0o755)
+        except Exception:
+            pass
+    except Exception as e:
+        say(paint('✗ 写入失败：{}: {}'.format(type(e).__name__, e), '31'))
+        try:
+            os.remove(tmp)
+        except Exception:
+            pass
+        return 1
+
+    say(paint('✓ 已更新 v{} → v{}，旧版备份在 {}'.format(
+        __version__, remote_version, os.path.basename(path) + '.bak'), '32'))
+    return 0
+
+
+# ---------------- 公告展示 ----------------
+
+def fetch_notice():
+    """拉取仓库统一公告，返回 (version, content)；失败返回 ('', '')。"""
+    try:
+        req = urllib.request.Request(NOTICE_URL, headers={'User-Agent': 'ql-script'})
+        with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+            data = json.loads(resp.read().decode('utf-8'))
+        return str(data.get('version', '')), str(data.get('content', ''))
+    except Exception:
+        return '', ''
+
+
+def show_notice():
+    """展示仓库统一公告；拉取失败或内容为空即跳过，异常一律静默。"""
+    version, content = fetch_notice()
+    if not content:
+        return
+    try:
+        if version and os.path.exists(NOTICE_FLAG):
+            with open(NOTICE_FLAG, encoding='utf-8') as f:
+                if f.read().strip() == version:
+                    return
+        rule()
+        say(' 公告')
+        for line in content.splitlines():
+            if line.strip():
+                say('     {}'.format(cut(line.strip(), WIDTH - 5)))
+        rule()
+        if version:
+            with open(NOTICE_FLAG, 'w', encoding='utf-8') as f:
+                f.write(version)
+    except Exception:
+        pass
+
+
+# ---------------- 配置解析 ----------------
+
+def parse_tokens():
+    """读取令牌列表，支持 @ / # 分割，保序去重。"""
+    raw = os.getenv('SDJTSJF_TOKEN', '').strip()
+    if not raw:
+        return []
+    out, seen = [], set()
+    for part in raw.replace('#', '@').split('@'):
+        t = part.strip().strip('"').strip("'")
+        if not t or t in seen:
+            continue
+        seen.add(t)
+        out.append(t)
+    return out
+
+
+def parse_delay():
+    try:
+        lo = float(os.getenv('SDJ_DELAY_MIN', '8') or 8)
+        hi = float(os.getenv('SDJ_DELAY_MAX', '25') or 25)
+    except ValueError:
+        lo, hi = 8.0, 25.0
+    lo = max(1.0, lo)
+    hi = max(lo, hi)
+    return lo, hi
+
+
+# ---------------- 令牌信息 ----------------
+
+def jwt_payload(token):
+    """本地解析 JWT 载荷（只读，不做验签），用于取 openid 与过期时间。"""
+    try:
+        seg = token.split('.')[1]
+        seg += '=' * (-len(seg) % 4)
+        return json.loads(base64.urlsafe_b64decode(seg).decode('utf-8'))
+    except Exception:
+        return {}
+
+
+def mask_phone(text):
+    """手机号只保留前 3 位和后 4 位。"""
+    text = str(text or '').strip()
+    if len(text) >= 11 and text.isdigit():
+        return text[:3] + '****' + text[-4:]
+    return text
+
+
+def pick_name(payload, profile, index):
+    """显示名：昵称 → 手机号 → 令牌里的 sub → 账号N（手机号自动脱敏）。"""
+    nick = str((profile or {}).get('nickname') or '').strip()
+    phone = str((profile or {}).get('phone') or (profile or {}).get('username') or '').strip()
+    if nick and phone:
+        return '{}·{}'.format(nick, mask_phone(phone))
+    if nick:
+        return nick
+    if phone:
+        return mask_phone(phone)
+    sub = str(payload.get('sub') or payload.get('username') or '').strip()
+    return mask_phone(sub) if sub else '账号{}'.format(index)
+
+
+# ---------------- HTTP ----------------
+
+def build_headers(token, openid):
+    headers = {
+        'appid': APPID,
+        'Authorization': 'Bearer ' + token,
+        'TENANT-ID': TENANT_ID,
+        'CLIENT-TOC': 'Y',
+        'hwup-version': HWUP,
+        'xweb_xhr': '1',
+        'Accept': '*/*',
+        'Referer': 'https://servicewechat.com/{}/57/page-frame.html'.format(APPID),
+        'User-Agent': UA,
+        'Accept-Language': 'zh-CN,zh;q=0.9',
+    }
+    if openid:
+        headers['openid'] = openid
+    return headers
+
+
+def http_json(method, path, headers, body=None):
+    """返回 (status, 解析后的 json 或 None, 原始文本)。"""
+    url = API_BASE + path
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode('utf-8')
+        headers = dict(headers)
+        headers['Content-Type'] = 'application/json'
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+            raw = resp.read().decode('utf-8', 'replace')
+            status = resp.getcode()
+    except urllib.error.HTTPError as e:
+        raw = e.read().decode('utf-8', 'replace')
+        status = e.code
+    except Exception as e:
+        return 0, None, '{}: {}'.format(type(e).__name__, e)
+    try:
+        return status, json.loads(raw), raw
+    except Exception:
+        return status, None, raw
+
+
+def fetch_profile(headers):
+    """取账号资料（昵称/手机号），失败返回空字典，不影响签到。"""
+    status, data, _ = http_json('GET', '/app/appuser/info', headers)
+    if status == 200 and isinstance(data, dict):
+        app_user = (data.get('data') or {}).get('appUser')
+        if isinstance(app_user, dict):
+            return app_user
+    return {}
+
+
+def fetch_points(headers):
+    """查当前积分，失败返回 None，不影响签到结果。"""
+    status, data, _ = http_json('GET', '/benefit/user-points/current', headers)
+    if status == 200 and isinstance(data, dict):
+        info = data.get('data')
+        if isinstance(info, dict):
+            return info
+    return None
+
+
+# ---------------- 单个账号 ----------------
+
+def print_head(index, name):
+    say(paint(' {} '.format(mark(index)), '36') + paint(cut(name, WIDTH - 3), '1'))
+
+
+def print_fail(msg):
+    say('    ' + paint('✗', '31') + ' ' + msg)
+
+
+def run_account(token, index):
+    payload = jwt_payload(token)
+    openid = payload.get('open_id')
+    result = {'name': pick_name(payload, {}, index), 'ok': False, 'msg': '',
+              'days': None, 'round': None, 'points': None, 'balance': None}
+
+    exp = payload.get('exp')
+    if isinstance(exp, int) and exp < int(time.time()):
+        result['msg'] = '令牌已过期（{}），请重新抓包'.format(
+            time.strftime('%Y-%m-%d %H:%M', time.localtime(exp)))
+        print_head(index, result['name'])
+        print_fail(result['msg'])
+        return result
+
+    headers = build_headers(token, openid)
+
+    # 先用 /app/appuser/info 拿昵称当显示名，失败就退回令牌里的 sub
+    profile = fetch_profile(headers)
+    result['name'] = pick_name(payload, profile, index)
+    name = result['name']
+    print_head(index, name)
+
+    status, data, raw = http_json('POST', '/benefit/check-in/user/submit', headers, body={})
+    if status in (401, 424):
+        result['msg'] = '令牌失效（HTTP {}），请重新抓包'.format(status)
+        print_fail(result['msg'])
+        return result
+    if status != 200 or not isinstance(data, dict):
+        result['msg'] = '响应异常（HTTP {}）{}'.format(status, (raw or '')[:120])
+        print_fail(result['msg'])
+        return result
+
+    body = data.get('data') or {}
+    if data.get('code') != 0 or not body.get('success'):
+        result['msg'] = '签到未成功，code={} {}'.format(data.get('code'), data.get('msg') or '')
+        print_fail(result['msg'].strip())
+        return result
+
+    reward = body.get('reward') or {}
+    result['ok'] = True
+    result['round'] = reward.get('roundDay')
+    result['points'] = reward.get('pointsAmount')
+    date_full = str(body.get('checkInDate') or '')
+    date_short = date_full[5:] if len(date_full) >= 10 else date_full
+    detail = fit([
+        '签到成功   {}   第 {} 天   +{} 积分'.format(date_full, result['round'], result['points']),
+        '签到成功   {} · 第 {} 天 · +{} 积分'.format(date_short, result['round'], result['points']),
+        '成功 {} · 第{}天 · +{}'.format(date_short, result['round'], result['points']),
+    ])
+    say('    ' + paint('✓', '32') + ' ' + detail)
+
+    # 像真人一样停一下再查概览
+    time.sleep(random.uniform(1.0, 3.0))
+    st2, d2, _ = http_json('GET', '/benefit/check-in/user/overview', headers)
+    if st2 == 200 and isinstance(d2, dict) and isinstance(d2.get('data'), dict):
+        ov = d2['data']
+        if ov.get('continuousDays') is not None:
+            result['days'] = ov.get('continuousDays')
+        today = [x for x in (ov.get('rewardConfigs') or []) if x.get('date') == body.get('checkInDate')]
+        if today and result['round'] is None:
+            result['round'] = today[0].get('roundDay')
+        say(paint('    连续签到 {} 天'.format(
+            result['days'] if result['days'] is not None else '-'), '2'))
+
+    time.sleep(random.uniform(1.0, 2.0))
+    points = fetch_points(headers)
+    if points is not None:
+        result['balance'] = points.get('totalBalance')
+        say(paint('    当前积分 {}'.format(fmt_points(result['balance'])), '2'))
+    return result
+
+
+# ---------------- 汇总 ----------------
+
+def print_summary(results, seconds):
+    ok = [r for r in results if r['ok']]
+    bad = [r for r in results if not r['ok']]
+    name_w = max([dwidth('账号')] + [dwidth(r['name']) for r in results]) + 2
+    table_mode = (7 + name_w + 8 + 7 + 7 + 9) <= WIDTH
+
+    say()
+    rule()
+    say(' {} · {} · 用时 {}'.format(
+        paint('成功 {}'.format(len(ok)), '32' if ok else '2'),
+        paint('失败 {}'.format(len(bad)), '31' if bad else '32'),
+        fmt_duration(seconds)))
+    say()
+
+    if table_mode:
+        say(paint(' 状态  ' + pad('账号', name_w) + pad('连续', 8) + pad('本轮', 7) + pad('今日', 7) + '余额', '1'))
+        for r in results:
+            if r['ok']:
+                say(' ' + paint('✓', '32') + '     '
+                    + pad(r['name'], name_w)
+                    + pad('{} 天'.format(r['days']) if r['days'] is not None else '—', 8)
+                    + pad(r['round'] if r['round'] is not None else '—', 7)
+                    + pad('+{}'.format(r['points'] if r['points'] is not None else '—'), 7)
+                    + fmt_points(r['balance']))
+            else:
+                say(' ' + paint('✗', '31') + '     '
+                    + pad(r['name'], name_w) + pad('—', 8) + pad('—', 7) + pad('—', 7) + '—')
+        if bad:
+            say()
+            say(paint(' 失败原因', '1'))
+            for r in bad:
+                say('     · ' + pad(r['name'], name_w) + r['msg'])
+    else:
+        # 窄屏（手机看青龙日志）：一个账号两行，不做列对齐
+        for r in results:
+            if r['ok']:
+                say(' ' + paint('✓', '32') + ' ' + paint(cut(r['name'], WIDTH - 3), '1'))
+                say('    ' + fit([
+                    '连续 {} 天 · 第 {} 天 · +{} · 余额 {}'.format(
+                        r['days'] if r['days'] is not None else '—',
+                        r['round'] if r['round'] is not None else '—',
+                        r['points'] if r['points'] is not None else '—',
+                        fmt_points(r['balance'])),
+                    '连续{}天 · 第{}天 · +{} · 余{}'.format(
+                        r['days'] if r['days'] is not None else '—',
+                        r['round'] if r['round'] is not None else '—',
+                        r['points'] if r['points'] is not None else '—',
+                        fmt_points(r['balance'])),
+                    '连续{}天 +{} 余{}'.format(
+                        r['days'] if r['days'] is not None else '—',
+                        r['points'] if r['points'] is not None else '—',
+                        fmt_points(r['balance'])),
+                ]))
+            else:
+                say(' ' + paint('✗', '31') + ' ' + paint(cut(r['name'], WIDTH - 3), '1'))
+                say('    ' + paint(r['msg'], '2'))
+    rule()
+    return ok, bad
+
+
+# ---------------- 通知（可选） ----------------
+
+def notify(title, content):
+    try:
+        from notify import send  # 青龙自带通知模块，没有就跳过
+        send(title, content)
+    except Exception as e:
+        say(paint('通知未发送：{}: {}'.format(type(e).__name__, e), '2'))
+
+
+# ---------------- 主流程 ----------------
+
+def main():
+    if not ensure_deps():
+        return 1
+
+    args = sys.argv[1:]
+    if '--update' in args or '-u' in args:
+        return check_update(write=True, force='--force' in args)
+    if '--check' in args:
+        return check_update(write=False)
+
+    # 更新检查强制开启：签到前必查，有新版就直接覆盖
+    check_update(write=True)
+    show_notice()
+    say()
+
+    started = time.time()
+    tokens = parse_tokens()
+    if not tokens:
+        say(paint('✗ 未配置环境变量 SDJTSJF_TOKEN，多账号用 @ 或 # 分割', '31'))
+        return 1
+
+    lo, hi = parse_delay()
+    rule()
+    say(' ' + paint('易行蜀道 · 每日签到', '1;36'))
+    info = ' {} · {} 个账号 · 间隔 {:.0f}~{:.0f} 秒'.format(now_text(), len(tokens), lo, hi)
+    if dwidth(info) <= WIDTH:
+        say(paint(info, '2'))
+    else:
+        say(paint(' ' + now_text(), '2'))
+        say(paint(' {} 个账号 · 间隔 {:.0f}~{:.0f} 秒'.format(len(tokens), lo, hi), '2'))
+    rule()
+    say()
+
+    results = []
+    for i, token in enumerate(tokens, start=1):
+        if i > 1:
+            say()
+            delay = random.uniform(lo, hi)
+            say(paint('   … 等待 {:.1f} 秒后切换账号'.format(delay), '2'))
+            time.sleep(delay)
+        else:
+            time.sleep(random.uniform(1.0, 3.0))
+        try:
+            results.append(run_account(token, i))
+        except Exception as e:
+            results.append({'name': '账号{}'.format(i), 'ok': False,
+                            'msg': '{}: {}'.format(type(e).__name__, e),
+                            'days': None, 'round': None, 'points': None, 'balance': None})
+            print_head(i, '账号{}'.format(i))
+            print_fail('运行异常 {}: {}'.format(type(e).__name__, e))
+
+    ok, bad = print_summary(results, time.time() - started)
+
+    if bad:
+        lines = ['{}  {}'.format(r['name'], r['msg']) for r in bad]
+        notify('易行蜀道签到：{}个失败'.format(len(bad)),
+               '成功 {} / 失败 {}\n\n{}'.format(len(ok), len(bad), '\n'.join(lines)))
+    elif len(ok) > 1:
+        notify('易行蜀道签到：全部成功',
+               '\n'.join('{}  连续 {} 天'.format(r['name'], r['days']) for r in ok))
+
+    return 0 if ok else 1
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        say('已手动中断')
+        sys.exit(130)
