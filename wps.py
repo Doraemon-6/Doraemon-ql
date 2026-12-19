@@ -54,7 +54,7 @@ except ImportError as e:
 # ==================== 配置与常量 ====================
 SCRIPT_VERSION = "1.0.0"
 CK_KEY = "wps_sid"
-ANNOUNCEMENT_URL = "https://github.com/3288588344/toulu/raw/refs/heads/main/tl.json"
+ANNOUNCEMENT_URL = "https://raw.githubusercontent.com/Doraemon-6/Doraemon-ql/main/tl.json"
 
 # 福利中心活动「WPS618 天天领福利」的组件标识(活动换期需更新)
 FLZX = {"activity_number": "HD2025031721339450", "page_number": "YM2025060910400185"}

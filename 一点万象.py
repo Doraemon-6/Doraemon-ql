@@ -196,7 +196,7 @@ def show_help():
 
 def get_announcement():
     """获取远程公告（失败不影响签到）"""
-    url = "https://github.com/3288588344/toulu/raw/refs/heads/main/tl.txt"
+    url = "https://raw.githubusercontent.com/Doraemon-6/Doraemon-ql/main/tl.json"
     try:
         with urllib.request.urlopen(url, timeout=10) as resp:
             if resp.status == 200:

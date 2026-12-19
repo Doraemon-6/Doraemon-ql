@@ -1,5 +1,5 @@
 #by:哆啦A梦
-#TL库:https://github.com/3288588344/toulu.git
+#TL库:https://github.com/Doraemon-6/Doraemon-ql.git
 #抓包midea.com域名中的imUserId和uid，格式:imUserId#uid
 #将抓到的值填在环境变量XTE中，多账号换行分割
 #入口:微信小程序:全心全意小天鹅
@@ -40,7 +40,7 @@ def check_environment_variable():
 
 # 获取公告信息
 def get_proclamation():
-    primary_url = "https://github.com/3288588344/toulu/raw/refs/heads/main/tl.txt"
+    primary_url = "https://raw.githubusercontent.com/Doraemon-6/Doraemon-ql/main/tl.json"
     backup_url = "https://tfapi.cn/TL/tl.json"
     try:
         response = requests.get(primary_url, timeout=10)

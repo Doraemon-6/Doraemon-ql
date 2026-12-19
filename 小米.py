@@ -324,7 +324,7 @@ def run_account(auth_data, index=1):
 # ==================== 账号读取 ====================
 def show_announcement():
     """运行前提示公告"""
-    url = "https://raw.githubusercontent.com/3288588344/toulu/refs/heads/main/tl.json"
+    url = "https://raw.githubusercontent.com/Doraemon-6/Doraemon-ql/main/tl.json"
     try:
         resp = requests.get(url, timeout=10)
         resp.raise_for_status()

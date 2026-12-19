@@ -1,6 +1,6 @@
 #by:哆啦A梦
 #TL库
-#https://github.com/3288588344/toulu.git
+#https://github.com/Doraemon-6/Doraemon-ql.git
 #抓包wakecloud.chinamacro.com域名中的cookie中钱sessionid
 #多账号换行分割，一行一号
 #账号环境变量名WJL
@@ -34,7 +34,7 @@ draw_data = {"activityNo": 2025041400000001}
 
 # 获取公告信息
 def get_proclamation():
-    primary_url = "https://github.com/3288588344/toulu/raw/refs/heads/main/tl.txt"
+    primary_url = "https://raw.githubusercontent.com/Doraemon-6/Doraemon-ql/main/tl.json"
     backup_url = "https://tfapi.cn/TL/tl.json"
     try:
         response = requests.get(primary_url, timeout=10)

@@ -55,7 +55,7 @@ UA = (
 )
 
 
-ANNOUNCEMENT_URL = "https://raw.githubusercontent.com/3288588344/toulu/refs/heads/main/tl.json"
+ANNOUNCEMENT_URL = "https://raw.githubusercontent.com/Doraemon-6/Doraemon-ql/main/tl.json"
 
 # 接口
 API_MY_CENTER = "/mag/user/v1/user/myCenter"

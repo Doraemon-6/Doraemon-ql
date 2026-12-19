@@ -25,7 +25,7 @@ HEADERS = {
 URLS = {
     'BASE_URL': 'https://openapp.fmy90.com',
     'UA_API_URL': 'http://ck.tfapi.cn/ua.php',
-    'ANNOUNCE_PRIMARY_URL': 'https://github.com/3288588344/toulu/raw/refs/heads/main/tl.txt',
+    'ANNOUNCE_PRIMARY_URL': 'https://raw.githubusercontent.com/Doraemon-6/Doraemon-ql/main/tl.json',
     'ANNOUNCE_BACKUP_URL': 'https://tfapi.cn/TL/tl.json',
 }
 

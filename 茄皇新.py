@@ -333,7 +333,7 @@ def auto_multi_account():
 
 # 获取公告信息
 def get_proclamation():
-    primary_url = "https://github.com/3288588344/toulu/raw/refs/heads/main/tl.txt"
+    primary_url = "https://raw.githubusercontent.com/Doraemon-6/Doraemon-ql/main/tl.json"
     backup_url = "https://tfapi.cn/TL/tl.json"
     try:
         response = requests.get(primary_url, timeout=10)
