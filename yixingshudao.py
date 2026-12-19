@@ -34,7 +34,7 @@ import unicodedata
 import urllib.error
 import urllib.request
 
-__version__ = '1.0.1'
+__version__ = '1.0.2'
 
 API_BASE = os.getenv('SDJ_API_BASE', 'https://sdjtsjf.shudaodsj.com/api').rstrip('/')
 APPID = os.getenv('SDJ_APPID', 'wxae3aa873b2dfd3b9')
