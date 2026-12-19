@@ -1,0 +1,4 @@
+# 仓库级依赖汇总；各脚本运行时以自身 REQUIRED_DEPS 为准
+# 当前脚本：yixingshudao.py
+requests
+urllib3
