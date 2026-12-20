@@ -1,6 +1,7 @@
 """
 易行蜀道签到
 
+
 接口  ：POST https://sdjtsjf.shudaodsj.com/api/benefit/check-in/user/submit
 说明  ：同一天重复提交只会返回当天已有的签到记录，不会重复发积分，
         所以脚本一天跑多次是安全的。
