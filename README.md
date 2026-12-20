@@ -35,11 +35,33 @@
 
 ```
 doraemon-ql/
-├── README.md              # 本文件，说明整个仓库
-├── version.json           # 版本清单，脚本自更新时读它
-├── yixingshudao.py        # Python 脚本示例（签到类）
-├── xxx.js                 # JS 脚本示例（自动化类）
-└── requirements.txt       # 可选，Python 第三方依赖
+├── README.md               # 本文件，说明整个仓库
+├── version.json            # 版本清单，脚本自更新时读它
+├── 51加白.py                 # Python 脚本
+├── Babycare.py             # Python 脚本
+├── breo.py                 # Python 脚本
+├── hzlt.py                 # Python 脚本
+├── KSOEUR.py               # Python 脚本
+├── mstgfqjd_qiandao.py     # Python 脚本
+├── STOKKE.PY               # Python 脚本
+├── wps.py                  # Python 脚本
+├── yixingshudao.py         # 小程序每日签到
+├── 一点万象.py                 # Python 脚本
+├── 万家乐.py                  # Python 脚本
+├── 叭卦优选.py                 # Python 脚本
+├── 家乐烧烤.py                 # Python 脚本
+├── 小包包.py                  # Python 脚本
+├── 小天鹅.py                  # Python 脚本
+├── 小米.py                   # Python 脚本
+├── 朴朴.py                   # Python 脚本
+├── 樊文花.py                  # Python 脚本
+├── 聚联众悦.py                 # Python 脚本
+├── 茄皇新.py                  # Python 脚本
+├── 蓝式宠物.py                 # Python 脚本
+├── 金徽酒会员.py                # Python 脚本
+├── 飞蚂蚁旧衣回收.py              # Python 脚本
+├── 飞鹤·北纬 47 度好物（原星妈优选）.py  # Python 脚本
+└── requirements.txt        # 可选，Python 第三方依赖
 ```
 
 约定：
@@ -110,6 +132,29 @@ python3 xxx.py
 | 脚本 | 语言 | 用途 | 需要的环境变量 |
 |---|---|---|---|
 | `yixingshudao.py` | Python | 小程序每日签到 | `SDJTSJF_TOKEN` |
+| `51加白.py` | Python | 待补充 | 无 |
+| `Babycare.py` | Python | 待补充 | 无 |
+| `breo.py` | Python | 待补充 | 无 |
+| `hzlt.py` | Python | 待补充 | 无 |
+| `KSOEUR.py` | Python | 待补充 | 无 |
+| `mstgfqjd_qiandao.py` | Python | 待补充 | 无 |
+| `STOKKE.PY` | Python | 待补充 | 无 |
+| `wps.py` | Python | 待补充 | 无 |
+| `一点万象.py` | Python | 待补充 | 无 |
+| `万家乐.py` | Python | 待补充 | 无 |
+| `叭卦优选.py` | Python | 待补充 | 无 |
+| `家乐烧烤.py` | Python | 待补充 | 无 |
+| `小包包.py` | Python | 待补充 | 无 |
+| `小天鹅.py` | Python | 待补充 | 无 |
+| `小米.py` | Python | 待补充 | 无 |
+| `朴朴.py` | Python | 待补充 | 无 |
+| `樊文花.py` | Python | 待补充 | 无 |
+| `聚联众悦.py` | Python | 待补充 | 无 |
+| `茄皇新.py` | Python | 待补充 | 无 |
+| `蓝式宠物.py` | Python | 待补充 | 无 |
+| `金徽酒会员.py` | Python | 待补充 | 无 |
+| `飞蚂蚁旧衣回收.py` | Python | 待补充 | 无 |
+| `飞鹤·北纬 47 度好物（原星妈优选）.py` | Python | 待补充 | 无 |
 
 > 新增脚本时同步更新这张表，方便在面板里对照。
 
