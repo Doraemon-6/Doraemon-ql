@@ -5,5 +5,12 @@
     "url": "https:\/\/raw.githubusercontent.com\/Doraemon-6\/doraemon-ql\/main\/yixingshudao.py",
     "updated": "2026-12-19",
     "note": "增加积分功能"
+  },
+  "mstgfqjd_qiandao": {
+    "name": "mstgfqjd_qiandao",
+    "version": "1.0.0",
+    "url": "https:\/\/raw.githubusercontent.com\/Doraemon-6\/doraemon-ql\/main\/mstgfqjd_qiandao.py",
+    "updated": "2026-12-20",
+    "note": ""
   }
 }
