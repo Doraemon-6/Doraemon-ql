@@ -40,7 +40,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-__version__ = '1.0.1'
+__version__ = '1.0.0'
 
 # 更新源：全仓固定，不由脚本自定义
 UPDATE_REPO = 'Doraemon-6/doraemon-ql'
@@ -54,7 +54,6 @@ NOTICE_URL = RAW_BASE + 'notice.json'
 SCRIPT_PATH = os.path.abspath(__file__)
 SCRIPT_DIR = os.path.dirname(SCRIPT_PATH)
 SCRIPT_NAME = os.path.splitext(os.path.basename(SCRIPT_PATH))[0]
-LOCAL_VERSION_FILE = os.path.join(SCRIPT_DIR, 'version.json')
 NOTICE_FLAG = os.path.join(SCRIPT_DIR, '.notice_version')
 
 
@@ -376,18 +375,6 @@ def check_update(write=True, force=False):
     """检查并可选安装更新；返回 0 最新/成功，1 校验失败，2 更新源不可用。"""
     display = '检查更新：{}'.format(REPO_WEB_URL)
     say(fit(display, WIDTH - 1))
-
-    # 本地三处一致：脚本文件名 / 脚本内版本 / 本地 version.json
-    try:
-        with open(LOCAL_VERSION_FILE, 'r', encoding='utf-8') as f:
-            local_registry = json.load(f)
-        local_node = local_registry.get(SCRIPT_NAME) if isinstance(local_registry, dict) else None
-        local_reg_version = str((local_node or {}).get('version', ''))
-        if parse_version(local_reg_version) != parse_version(__version__):
-            raise ValueError('版本 {} != {}'.format(local_reg_version, __version__))
-    except Exception as e:
-        say('✗ 本地 version.json 与脚本版本不一致，拒绝更新：{}'.format(cut(str(e), WIDTH - 1)))
-        return 1
 
     try:
         remote_registry = json.loads(fetch_text_url(VERSION_URL))
