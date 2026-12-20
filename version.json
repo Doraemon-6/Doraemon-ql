@@ -8,9 +8,9 @@
   },
   "mstgfqjd_qiandao": {
     "name": "mstgfqjd_qiandao",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "url": "https:\/\/raw.githubusercontent.com\/Doraemon-6\/doraemon-ql\/main\/mstgfqjd_qiandao.py",
     "updated": "2026-12-20",
-    "note": ""
+    "note": "签到功能"
   }
 }
