@@ -42,7 +42,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-__version__ = '1.1.1'
+__version__ = '1.0.1'
 
 # 更新源：全仓固定，不由脚本自定义
 UPDATE_REPO = 'Doraemon-6/doraemon-ql'
