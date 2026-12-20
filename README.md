@@ -132,28 +132,28 @@ python3 xxx.py
 | 脚本 | 语言 | 用途 | 需要的环境变量 |
 |---|---|---|---|
 | `yixingshudao.py` | Python | 小程序每日签到 | `SDJTSJF_TOKEN` |
-| `51加白.py` | Python | 待补充 | 无 |
-| `Babycare.py` | Python | 待补充 | 无 |
-| `breo.py` | Python | 待补充 | 无 |
-| `hzlt.py` | Python | 待补充 | 无 |
-| `KSOEUR.py` | Python | 待补充 | 无 |
-| `mstgfqjd_qiandao.py` | Python | 待补充 | 无 |
-| `STOKKE.PY` | Python | 待补充 | 无 |
-| `wps.py` | Python | 待补充 | 无 |
+| `51加白.py` | Python | 待补充 | `BMD51` |
+| `Babycare.py` | Python | 待补充 | `BABYCARE` |
+| `breo.py` | Python | 待补充 | `BREO` |
+| `hzlt.py` | Python | 待补充 | `HZLT_DEBUG` |
+| `KSOEUR.py` | Python | 待补充 | `KSOEUR` |
+| `mstgfqjd_qiandao.py` | Python | 待补充 | `MSTGFQJD_LINGPAI` |
+| `STOKKE.PY` | Python | 待补充 | `STOKKE` |
+| `wps.py` | Python | 待补充 | `WPS_DEBUG、WPS_CLEAR` |
 | `一点万象.py` | Python | 待补充 | 无 |
-| `万家乐.py` | Python | 待补充 | 无 |
-| `叭卦优选.py` | Python | 待补充 | 无 |
-| `家乐烧烤.py` | Python | 待补充 | 无 |
-| `小包包.py` | Python | 待补充 | 无 |
-| `小天鹅.py` | Python | 待补充 | 无 |
-| `小米.py` | Python | 待补充 | 无 |
+| `万家乐.py` | Python | 待补充 | `WJL` |
+| `叭卦优选.py` | Python | 待补充 | `BGYX` |
+| `家乐烧烤.py` | Python | 待补充 | `JLSK` |
+| `小包包.py` | Python | 待补充 | `XXBMM` |
+| `小天鹅.py` | Python | 待补充 | `XTE` |
+| `小米.py` | Python | 待补充 | `MILOTTERY_DEBUG、MILOTTERY_DATA` |
 | `朴朴.py` | Python | 待补充 | 无 |
-| `樊文花.py` | Python | 待补充 | 无 |
-| `聚联众悦.py` | Python | 待补充 | 无 |
+| `樊文花.py` | Python | 待补充 | `FWH、ACCOUNTS` |
+| `聚联众悦.py` | Python | 待补充 | `JLZY` |
 | `茄皇新.py` | Python | 待补充 | 无 |
-| `蓝式宠物.py` | Python | 待补充 | 无 |
+| `蓝式宠物.py` | Python | 待补充 | `LSCW` |
 | `金徽酒会员.py` | Python | 待补充 | 无 |
-| `飞蚂蚁旧衣回收.py` | Python | 待补充 | 无 |
+| `飞蚂蚁旧衣回收.py` | Python | 待补充 | `FMYHS` |
 | `飞鹤·北纬 47 度好物（原星妈优选）.py` | Python | 待补充 | 无 |
 
 > 新增脚本时同步更新这张表，方便在面板里对照。
@@ -190,6 +190,7 @@ python3 xxx.py
 5. 环境变量缺失、令牌失效、接口异常都要输出人话提示，并以非零退出码结束。
 6. 需要通知就调用青龙内置通知模块，失败只打印警告。
 7. 需要自更新的脚本，在 `version.json` 里登记版本与下载地址；同时更新 README 的[脚本清单](#脚本清单)。
+8. 文件头「环境变量」说明必须按「变量名 必填/可选。用途」格式列出每个环境变量，必填项写「必填」、有默认值的可选项写「可选」（例如：MSTGFQJD_LINGPAI 必填。签到令牌；MSTGFQJD_CHAOSHI 可选。请求超时，默认 20）；应用会据此自动提取「需要的环境变量」并写入脚本清单。
 
 ---
 
