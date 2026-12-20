@@ -29,6 +29,7 @@ import re
 import sys
 import json
 import time
+import http.client
 import base64
 import random
 import shutil
@@ -226,11 +227,74 @@ def version_tuple(text):
 
 
 def fetch_remote(url):
-    req = urllib.request.Request(url, headers={'User-Agent': UA, 'Cache-Control': 'no-cache'})
+    """更新/公告文本下载；校验长度并用 Range 断点续传，避免 IncompleteRead。"""
+    base_headers = {
+        'User-Agent': UA,
+        'Cache-Control': 'no-cache',
+        'Accept-Encoding': 'identity',
+    }
     if UPDATE_TOKEN and 'github' in url:
-        req.add_header('Authorization', 'Bearer ' + UPDATE_TOKEN)
-    with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
-        return resp.read().decode('utf-8', 'replace')
+        base_headers['Authorization'] = 'Bearer ' + UPDATE_TOKEN
+    parts = []
+    received = 0
+    expected = None
+    last_error = None
+    for attempt in range(15):
+        before = received
+        headers = dict(base_headers)
+        if received:
+            headers['Range'] = 'bytes={}-'.format(received)
+        req = urllib.request.Request(url, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+                status = resp.getcode()
+                skip = 0
+                if status == 200:
+                    if received:
+                        parts = []
+                        received = 0
+                    try:
+                        expected = int(resp.headers.get('Content-Length'))
+                    except (TypeError, ValueError):
+                        expected = None
+                elif status == 206:
+                    content_range = resp.headers.get('Content-Range') or ''
+                    match = re.match(r'bytes\s+(\d+)-(\d+)/(\d+)', content_range)
+                    if match:
+                        start = int(match.group(1))
+                        expected = int(match.group(3))
+                        if start > received:
+                            raise IOError('续传起点异常：{} > {}'.format(start, received))
+                        skip = max(0, received - start)
+                while True:
+                    chunk = resp.read(65536)
+                    if not chunk:
+                        break
+                    if skip:
+                        if len(chunk) <= skip:
+                            skip -= len(chunk)
+                            continue
+                        chunk = chunk[skip:]
+                        skip = 0
+                    parts.append(chunk)
+                    received += len(chunk)
+            if expected is None or received >= expected:
+                return b''.join(parts).decode('utf-8', 'replace')
+            last_error = IOError('下载不完整：{}/{} 字节'.format(received, expected))
+        except urllib.error.HTTPError as e:
+            if e.code == 416 and received:
+                return b''.join(parts).decode('utf-8', 'replace')
+            last_error = e
+        except http.client.IncompleteRead as e:
+            if e.partial:
+                parts.append(e.partial)
+                received += len(e.partial)
+            last_error = e
+        except Exception as e:
+            last_error = e
+        if attempt < 14:
+            time.sleep(0.2 if received > before else min(2, attempt + 1) * 0.5)
+    raise last_error or IOError('下载失败')
 
 
 def load_remote():
@@ -335,9 +399,7 @@ def check_update(write=True, force=False):
 
 def fetch_notice():
     try:
-        req = urllib.request.Request(NOTICE_URL, headers={'User-Agent': 'ql-script'})
-        with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
-            data = json.loads(resp.read().decode('utf-8'))
+        data = json.loads(fetch_remote(NOTICE_URL))
         return str(data.get('version', '')), str(data.get('content', ''))
     except Exception:
         return '', ''
@@ -436,271 +498,3 @@ def build_headers(token, openid):
     headers = {
         'appid': APPID,
         'Authorization': 'Bearer ' + token,
-        'TENANT-ID': TENANT_ID,
-        'CLIENT-TOC': 'Y',
-        'hwup-version': HWUP,
-        'xweb_xhr': '1',
-        'Accept': '*/*',
-        'Referer': 'https://servicewechat.com/{}/57/page-frame.html'.format(APPID),
-        'User-Agent': UA,
-        'Accept-Language': 'zh-CN,zh;q=0.9',
-    }
-    if openid:
-        headers['openid'] = openid
-    return headers
-
-
-def http_json(method, path, headers, body=None):
-    url = API_BASE + path
-    data = None
-    if body is not None:
-        data = json.dumps(body).encode('utf-8')
-        headers = dict(headers)
-        headers['Content-Type'] = 'application/json'
-    req = urllib.request.Request(url, data=data, headers=headers, method=method)
-    try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
-            raw = resp.read().decode('utf-8', 'replace')
-            status = resp.getcode()
-    except urllib.error.HTTPError as e:
-        raw = e.read().decode('utf-8', 'replace')
-        status = e.code
-    except Exception as e:
-        return 0, None, '{}: {}'.format(type(e).__name__, e)
-    try:
-        return status, json.loads(raw), raw
-    except Exception:
-        return status, None, raw
-
-
-def fetch_profile(headers):
-    status, data, _ = http_json('GET', '/app/appuser/info', headers)
-    if status == 200 and isinstance(data, dict):
-        app_user = (data.get('data') or {}).get('appUser')
-        if isinstance(app_user, dict):
-            return app_user
-    return {}
-
-
-def fetch_points(headers):
-    status, data, _ = http_json('GET', '/benefit/user-points/current', headers)
-    if status == 200 and isinstance(data, dict):
-        info = data.get('data')
-        if isinstance(info, dict):
-            return info
-    return None
-
-
-def print_head(index, name):
-    say(paint(' {} '.format(mark(index)), '36') + paint(cut(name, WIDTH - 3), '1'))
-
-
-def print_fail(msg):
-    say('    ' + paint('✗', '31') + ' ' + msg)
-
-
-def run_account(token, index):
-    payload = jwt_payload(token)
-    openid = payload.get('open_id')
-    result = {'name': pick_name(payload, {}, index), 'ok': False, 'msg': '',
-              'days': None, 'round': None, 'points': None, 'balance': None}
-
-    exp = payload.get('exp')
-    if isinstance(exp, int) and exp < int(time.time()):
-        result['msg'] = '令牌已过期（{}），请重新抓包'.format(
-            time.strftime('%Y-%m-%d %H:%M', time.localtime(exp)))
-        print_head(index, result['name'])
-        print_fail(result['msg'])
-        return result
-
-    headers = build_headers(token, openid)
-    profile = fetch_profile(headers)
-    result['name'] = pick_name(payload, profile, index)
-    name = result['name']
-    print_head(index, name)
-
-    status, data, raw = http_json('POST', '/benefit/check-in/user/submit', headers, body={})
-    if status in (401, 424):
-        result['msg'] = '令牌失效（HTTP {}），请重新抓包'.format(status)
-        print_fail(result['msg'])
-        return result
-    if status != 200 or not isinstance(data, dict):
-        result['msg'] = '响应异常（HTTP {}）{}'.format(status, (raw or '')[:120])
-        print_fail(result['msg'])
-        return result
-
-    body = data.get('data') or {}
-    if data.get('code') != 0 or not body.get('success'):
-        result['msg'] = '签到未成功，code={} {}'.format(data.get('code'), data.get('msg') or '')
-        print_fail(result['msg'].strip())
-        return result
-
-    reward = body.get('reward') or {}
-    result['ok'] = True
-    result['round'] = reward.get('roundDay')
-    result['points'] = reward.get('pointsAmount')
-    date_full = str(body.get('checkInDate') or '')
-    date_short = date_full[5:] if len(date_full) >= 10 else date_full
-    detail = fit([
-        '签到成功   {}   第 {} 天   +{} 积分'.format(date_full, result['round'], result['points']),
-        '签到成功   {} · 第 {} 天 · +{} 积分'.format(date_short, result['round'], result['points']),
-        '成功 {} · 第{}天 · +{}'.format(date_short, result['round'], result['points']),
-    ])
-    say('    ' + paint('✓', '32') + ' ' + detail)
-
-    time.sleep(random.uniform(1.0, 3.0))
-    st2, d2, _ = http_json('GET', '/benefit/check-in/user/overview', headers)
-    if st2 == 200 and isinstance(d2, dict) and isinstance(d2.get('data'), dict):
-        ov = d2['data']
-        if ov.get('continuousDays') is not None:
-            result['days'] = ov.get('continuousDays')
-        today = [x for x in (ov.get('rewardConfigs') or []) if x.get('date') == body.get('checkInDate')]
-        if today and result['round'] is None:
-            result['round'] = today[0].get('roundDay')
-        say(paint('    连续签到 {} 天'.format(
-            result['days'] if result['days'] is not None else '-'), '2'))
-
-    time.sleep(random.uniform(1.0, 2.0))
-    points = fetch_points(headers)
-    if points is not None:
-        result['balance'] = points.get('totalBalance')
-        say(paint('    当前积分 {}'.format(fmt_points(result['balance'])), '2'))
-    return result
-
-
-def print_summary(results, seconds):
-    ok = [r for r in results if r['ok']]
-    bad = [r for r in results if not r['ok']]
-    name_w = max([dwidth('账号')] + [dwidth(r['name']) for r in results]) + 2
-    table_mode = (7 + name_w + 8 + 7 + 7 + 9) <= WIDTH
-
-    say()
-    rule()
-    say(' {} · {} · 用时 {}'.format(
-        paint('成功 {}'.format(len(ok)), '32' if ok else '2'),
-        paint('失败 {}'.format(len(bad)), '31' if bad else '32'),
-        fmt_duration(seconds)))
-    say()
-
-    if table_mode:
-        say(paint(' 状态  ' + pad('账号', name_w) + pad('连续', 8) + pad('本轮', 7) + pad('今日', 7) + '余额', '1'))
-        for r in results:
-            if r['ok']:
-                say(' ' + paint('✓', '32') + '     '
-                    + pad(r['name'], name_w)
-                    + pad('{} 天'.format(r['days']) if r['days'] is not None else '—', 8)
-                    + pad(r['round'] if r['round'] is not None else '—', 7)
-                    + pad('+{}'.format(r['points'] if r['points'] is not None else '—'), 7)
-                    + fmt_points(r['balance']))
-            else:
-                say(' ' + paint('✗', '31') + '     '
-                    + pad(r['name'], name_w) + pad('—', 8) + pad('—', 7) + pad('—', 7) + '—')
-        if bad:
-            say()
-            say(paint(' 失败原因', '1'))
-            for r in bad:
-                say('     · ' + pad(r['name'], name_w) + r['msg'])
-    else:
-        for r in results:
-            if r['ok']:
-                say(' ' + paint('✓', '32') + ' ' + paint(cut(r['name'], WIDTH - 3), '1'))
-                say('    ' + fit([
-                    '连续 {} 天 · 第 {} 天 · +{} · 余额 {}'.format(
-                        r['days'] if r['days'] is not None else '—',
-                        r['round'] if r['round'] is not None else '—',
-                        r['points'] if r['points'] is not None else '—',
-                        fmt_points(r['balance'])),
-                    '连续{}天 · 第{}天 · +{} · 余{}'.format(
-                        r['days'] if r['days'] is not None else '—',
-                        r['round'] if r['round'] is not None else '—',
-                        r['points'] if r['points'] is not None else '—',
-                        fmt_points(r['balance'])),
-                    '连续{}天 +{} 余{}'.format(
-                        r['days'] if r['days'] is not None else '—',
-                        r['points'] if r['points'] is not None else '—',
-                        fmt_points(r['balance'])),
-                ]))
-            else:
-                say(' ' + paint('✗', '31') + ' ' + paint(cut(r['name'], WIDTH - 3), '1'))
-                say('    ' + paint(r['msg'], '2'))
-    rule()
-    return ok, bad
-
-
-def notify(title, content):
-    try:
-        from notify import send
-        send(title, content)
-    except Exception as e:
-        say(paint('通知未发送：{}: {}'.format(type(e).__name__, e), '2'))
-
-
-def main():
-    if not ensure_deps():
-        return 1
-
-    args = sys.argv[1:]
-    if '--update' in args or '-u' in args:
-        return check_update(write=True, force='--force' in args)
-    if '--check' in args:
-        return check_update(write=False)
-
-    check_update(write=True)
-    show_notice()
-    say()
-
-    started = time.time()
-    tokens = parse_tokens()
-    if not tokens:
-        say(paint('✗ 未配置环境变量 SDJTSJF_TOKEN，多账号用 @ 或 # 分割', '31'))
-        return 1
-
-    lo, hi = parse_delay()
-    rule()
-    say(' ' + paint('易行蜀道 · 每日签到', '1;36'))
-    info = ' {} · {} 个账号 · 间隔 {:.0f}~{:.0f} 秒'.format(now_text(), len(tokens), lo, hi)
-    if dwidth(info) <= WIDTH:
-        say(paint(info, '2'))
-    else:
-        say(paint(' ' + now_text(), '2'))
-        say(paint(' {} 个账号 · 间隔 {:.0f}~{:.0f} 秒'.format(len(tokens), lo, hi), '2'))
-    rule()
-    say()
-
-    results = []
-    for i, token in enumerate(tokens, start=1):
-        if i > 1:
-            say()
-            delay = random.uniform(lo, hi)
-            say(paint('   … 等待 {:.1f} 秒后切换账号'.format(delay), '2'))
-            time.sleep(delay)
-        else:
-            time.sleep(random.uniform(1.0, 3.0))
-        try:
-            results.append(run_account(token, i))
-        except Exception as e:
-            results.append({'name': '账号{}'.format(i), 'ok': False,
-                            'msg': '{}: {}'.format(type(e).__name__, e),
-                            'days': None, 'round': None, 'points': None, 'balance': None})
-            print_head(i, '账号{}'.format(i))
-            print_fail('运行异常 {}: {}'.format(type(e).__name__, e))
-
-    ok, bad = print_summary(results, time.time() - started)
-
-    if bad:
-        lines = ['{}  {}'.format(r['name'], r['msg']) for r in bad]
-        notify('易行蜀道签到：{}个失败'.format(len(bad)),
-               '成功 {} / 失败 {}\n\n{}'.format(len(ok), len(bad), '\n'.join(lines)))
-    elif len(ok) > 1:
-        notify('易行蜀道签到：全部成功',
-               '\n'.join('{}  连续 {} 天'.format(r['name'], r['days']) for r in ok))
-
-    return 0 if ok else 1
-
-
-if __name__ == '__main__':
-    try:
-        sys.exit(main())
-    except KeyboardInterrupt:
-        say('已手动中断')
-        sys.exit(130)
