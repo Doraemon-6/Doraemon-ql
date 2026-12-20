@@ -434,8 +434,15 @@ def extract_version(text):
     return m.group(1) if m else None
 
 
+def _cache_bust(url):
+    """给 raw.githubusercontent.com 地址加时间戳，绕过 CDN 旧缓存。"""
+    sep = '&' if '?' in url else '?'
+    return '{}{}t={}'.format(url, sep, int(time.time() * 1000))
+
+
 def fetch_text_url(url):
     """自更新/公告用的轻量文本请求；校验长度并用 Range 断点续传，避免半包。"""
+    request_url = _cache_bust(url)
     base_headers = {
         'User-Agent': 'Mozilla/5.0',
         'Cache-Control': 'no-cache',
@@ -450,7 +457,7 @@ def fetch_text_url(url):
         headers = dict(base_headers)
         if received:
             headers['Range'] = 'bytes={}-'.format(received)
-        req = urllib.request.Request(url, headers=headers)
+        req = urllib.request.Request(request_url, headers=headers)
         try:
             with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
                 status = resp.getcode()
@@ -536,13 +543,21 @@ def check_update(write=True, force=False):
     if not isinstance(remote_url, str) or not remote_url.startswith(('http://', 'https://')):
         say('✗ 更新源不可用：version.json 的 url 异常')
         return 2
-    try:
-        remote_script = fetch_text_url(remote_url)
-    except Exception as e:
-        say('✗ 更新源不可用：下载失败 {}'.format(cut(str(e), WIDTH - 1)))
-        return 2
+    remote_script = ''
+    downloaded_version = None
+    for attempt in range(3):
+        try:
+            remote_script = fetch_text_url(remote_url)
+        except Exception as e:
+            say('✗ 更新源不可用：下载失败 {}'.format(cut(str(e), WIDTH - 1)))
+            return 2
+        downloaded_version = extract_version(remote_script)
+        if downloaded_version == remote_version:
+            break
+        if attempt < 2:
+            time.sleep(1.0)
 
-    if extract_version(remote_script) != remote_version:
+    if downloaded_version != remote_version:
         say('✗ 下载文件版本标记与 version.json 不一致，保留原文件')
         return 1
 
