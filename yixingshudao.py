@@ -226,8 +226,15 @@ def version_tuple(text):
     return tuple(int(x) for x in nums[:3]) if nums else (0,)
 
 
+def _cache_bust(url):
+    """给 raw.githubusercontent.com 地址加时间戳，绕过 CDN 旧缓存。"""
+    sep = '&' if '?' in url else '?'
+    return '{}{}t={}'.format(url, sep, int(time.time() * 1000))
+
+
 def fetch_remote(url):
     """更新/公告文本下载；校验长度并用 Range 断点续传，避免 IncompleteRead。"""
+    request_url = _cache_bust(url)
     base_headers = {
         'User-Agent': UA,
         'Cache-Control': 'no-cache',
@@ -244,7 +251,7 @@ def fetch_remote(url):
         headers = dict(base_headers)
         if received:
             headers['Range'] = 'bytes={}-'.format(received)
-        req = urllib.request.Request(url, headers=headers)
+        req = urllib.request.Request(request_url, headers=headers)
         try:
             with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
                 status = resp.getcode()
@@ -358,13 +365,20 @@ def check_update(write=True, force=False):
             remote_version, __version__), '33'))
         return 0
 
-    try:
-        text = fetch_remote(script_url)
-    except Exception as e:
-        say(paint('✗ 脚本下载失败：{}: {}'.format(type(e).__name__, e), '31'))
-        return 1
+    text = ''
+    m = None
+    for attempt in range(3):
+        try:
+            text = fetch_remote(script_url)
+        except Exception as e:
+            say(paint('✗ 脚本下载失败：{}: {}'.format(type(e).__name__, e), '31'))
+            return 1
+        m = re.search(r"__version__\s*=\s*['\"]([^'\"]+)['\"]", text)
+        if m and m.group(1) == remote_version:
+            break
+        if attempt < 2:
+            time.sleep(1.0)
 
-    m = re.search(r"__version__\s*=\s*['\"]([^'\"]+)['\"]", text)
     if not m:
         say(paint('✗ 下载到的脚本里找不到 __version__，放弃更新', '31'))
         return 1
