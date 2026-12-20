@@ -3,9 +3,9 @@
 """
 MISTINE蜜丝婷官方旗舰店签到
 
-接口  ：GET https://h5.youzan.com/wscump/checkin/checkinV2.json 等（明文 HTTPS + access_token）
+接口  ：GET https://h5.youzan.com/wscump/checkin/checkinV2.json、/wscump/integral/user_points.json 等（明文 HTTPS + access_token）
 说明  ：个人中心每日签到；先取个人中心账户昵称脱敏后作显示名（取不到回退括号序号）；
-        重复执行安全：先查今日状态，已签到则跳过写接口。
+        重复执行安全：先查今日状态，已签到则跳过写接口；成功后只读查询当前蜜糖余额。
 依赖  ：Python 3 标准库（无第三方包）
 
 环境变量
@@ -26,6 +26,7 @@ python3 mstgfqjd_qiandao.py --update --force  # 版本号相同也强制覆盖
 青龙用法：把本文件放到脚本目录，定时任务填 `task mstgfqjd_qiandao.py`
 """
 
+import http.client
 import importlib.util
 import json
 import os
@@ -41,7 +42,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-__version__ = '1.0.1'
+__version__ = '1.1.1'
 
 # 更新源：全仓固定，不由脚本自定义
 UPDATE_REPO = 'Doraemon-6/doraemon-ql'
@@ -51,10 +52,19 @@ RAW_BASE = 'https://raw.githubusercontent.com/{}/{}/'.format(UPDATE_REPO, UPDATE
 VERSION_URL = RAW_BASE + 'version.json'
 NOTICE_URL = RAW_BASE + 'notice.json'
 
+
+def script_name_from_path(path):
+    """从脚本路径取注册表节点名；兼容青龙编辑器的 .swap 临时运行文件。"""
+    stem = os.path.splitext(os.path.basename(path))[0]
+    if stem.endswith('.swap'):
+        stem = stem[:-5]
+    return stem
+
+
 # 脚本自身位置
 SCRIPT_PATH = os.path.abspath(__file__)
 SCRIPT_DIR = os.path.dirname(SCRIPT_PATH)
-SCRIPT_NAME = os.path.splitext(os.path.basename(SCRIPT_PATH))[0]
+SCRIPT_NAME = script_name_from_path(SCRIPT_PATH)
 NOTICE_FLAG = os.path.join(SCRIPT_DIR, '.notice_version')
 
 
@@ -91,6 +101,8 @@ PATH_INFO = '/wscump/checkin/check-in-info.json'
 PATH_ACTIVITY = '/wscump/checkin/get_activity_by_yzuid_v2.json'
 PATH_CHECKIN = '/wscump/checkin/checkinV2.json'
 PATH_USER = '/wscuser/membercenter/global.json'
+PATH_POINTS = '/wscump/integral/user_points.json'
+POINTS_NAME = '蜜糖'
 USER_ADAPTOR_COMPONENTS = (
     'text,title,store,search,feature_video_search,coupon,cube_v3,notice,groupon,'
     'points_goods,goods,goods_recommend,tag_list_top,tag_list_left,ump_seckill'
@@ -423,10 +435,69 @@ def extract_version(text):
 
 
 def fetch_text_url(url):
-    """自更新/公告用的轻量文本请求，不复用 http_json。"""
-    req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'})
-    with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
-        return resp.read().decode('utf-8')
+    """自更新/公告用的轻量文本请求；校验长度并用 Range 断点续传，避免半包。"""
+    base_headers = {
+        'User-Agent': 'Mozilla/5.0',
+        'Cache-Control': 'no-cache',
+        'Accept-Encoding': 'identity',
+    }
+    parts = []
+    received = 0
+    expected = None
+    last_error = None
+    for attempt in range(15):
+        before = received
+        headers = dict(base_headers)
+        if received:
+            headers['Range'] = 'bytes={}-'.format(received)
+        req = urllib.request.Request(url, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+                status = resp.getcode()
+                skip = 0
+                if status == 200:
+                    if received:
+                        parts = []
+                        received = 0
+                    expected = _int_or_none(resp.headers.get('Content-Length'))
+                elif status == 206:
+                    content_range = resp.headers.get('Content-Range') or ''
+                    match = re.match(r'bytes\s+(\d+)-(\d+)/(\d+)', content_range)
+                    if match:
+                        start = int(match.group(1))
+                        expected = int(match.group(3))
+                        if start > received:
+                            raise IOError('续传起点异常：{} > {}'.format(start, received))
+                        skip = max(0, received - start)
+                while True:
+                    chunk = resp.read(65536)
+                    if not chunk:
+                        break
+                    if skip:
+                        if len(chunk) <= skip:
+                            skip -= len(chunk)
+                            continue
+                        chunk = chunk[skip:]
+                        skip = 0
+                    parts.append(chunk)
+                    received += len(chunk)
+            if expected is None or received >= expected:
+                return b''.join(parts).decode('utf-8')
+            last_error = IOError('下载不完整：{}/{} 字节'.format(received, expected))
+        except urllib.error.HTTPError as e:
+            if e.code == 416 and received:
+                return b''.join(parts).decode('utf-8')
+            last_error = e
+        except http.client.IncompleteRead as e:
+            if e.partial:
+                parts.append(e.partial)
+                received += len(e.partial)
+            last_error = e
+        except Exception as e:
+            last_error = e
+        if attempt < 14:
+            time.sleep(0.2 if received > before else min(2, attempt + 1) * 0.5)
+    raise last_error or IOError('下载失败')
 
 
 def check_update(write=True, force=False):
@@ -573,6 +644,22 @@ def _int_or_none(value):
         return None
 
 
+def fetch_points(token):
+    """查询当前可用蜜糖余额；失败返回 None，不影响签到结果。"""
+    query = urllib.parse.urlencode({'app_id': APP_ID, 'kdt_id': KDT_ID, 'access_token': token})
+    url = '{}{}?{}'.format(API_BASE.rstrip('/'), PATH_POINTS, query)
+    try:
+        status, parsed, _ = http_json('GET', url, build_headers())
+    except Exception:
+        return None
+    if status != 200 or not isinstance(parsed, dict) or parsed.get('code') != 0:
+        return None
+    data = parsed.get('data')
+    if not isinstance(data, dict):
+        return None
+    return _int_or_none(data.get('current_points'))
+
+
 def _reward_text(data):
     names = []
     for item in data.get('list') or []:
@@ -585,7 +672,7 @@ def _reward_text(data):
     return '、'.join(names) if names else (str(data.get('desc') or '') or '签到成功')
 
 
-def _result(index, ok, status, signed=False, already=False, continues=None, reward='', reason='', elapsed=0.0, after_error='', name=''):
+def _result(index, ok, status, signed=False, already=False, continues=None, reward='', reason='', elapsed=0.0, after_error='', name='', points=None):
     return {
         'index': index,
         'name': name or '',
@@ -598,12 +685,23 @@ def _result(index, ok, status, signed=False, already=False, continues=None, rewa
         'reason': reason,
         'elapsed': round(float(elapsed), 2),
         'after_error': after_error,
+        'points': points,
     }
 
 
 def account_display(r):
     """汇总、失败原因、通知统一使用的账号显示名；无脱敏名称时回退括号序号。"""
     return r.get('name') or account_label(r.get('index', 0))
+
+
+def attach_points(result, token):
+    """给成功账号补查蜜糖余额；查询失败保持 points=None。"""
+    polite_sleep('请求间隔', 1, 3)
+    points = fetch_points(token)
+    if points is not None:
+        result['points'] = points
+        say('    当前{} {}'.format(POINTS_NAME, points))
+    return result
 
 
 def fetch_account_name(token):
@@ -645,7 +743,8 @@ def run_account(token, index):
             return _result(index, False, '未开放', reason='签到活动未开放（isOpen=false）', elapsed=time.time() - started, name=name)
         continues = _int_or_none(activity.get('continuesDay'))
         if activity.get('isCheckin') is True:
-            return _result(index, True, '已签到', already=True, continues=continues, elapsed=time.time() - started, name=name)
+            result = _result(index, True, '已签到', already=True, continues=continues, elapsed=time.time() - started, name=name)
+            return attach_points(result, token)
 
         polite_sleep('请求间隔', 1, 3)
         reward = request_api(
@@ -671,7 +770,8 @@ def run_account(token, index):
         except Exception as e:
             after_error = sanitize(str(e), token)
         after_cont = _int_or_none(after.get('continuesDay')) if isinstance(after, dict) else None
-        return _result(index, True, '签到成功', signed=True, continues=after_cont, reward=reward_name, elapsed=time.time() - started, after_error=after_error, name=name)
+        result = _result(index, True, '签到成功', signed=True, continues=after_cont, reward=reward_name, elapsed=time.time() - started, after_error=after_error, name=name)
+        return attach_points(result, token)
     except ApiError as e:
         return _result(index, False, '失败', reason=sanitize(str(e), token), elapsed=time.time() - started, name=name)
     except Exception as e:
@@ -697,22 +797,26 @@ def print_summary(results, elapsed):
     rule()
     say(fit('运行汇总（共 {} 个账号，用时 {:.1f} 秒）'.format(len(results), elapsed), avail))
     if WIDTH >= 60:
-        w_idx, w_st, w_cont = 12, 10, 8
-        w_res = avail - (w_idx + w_st + w_cont + 6)
+        w_idx, w_st, w_cont, w_pts = 12, 10, 8, 8
+        w_res = avail - (w_idx + w_st + w_cont + w_pts + 8)
 
-        def row(a, b, c, d):
-            return '  '.join([pad(a, w_idx), pad(b, w_st), pad(c, w_cont), pad(d, w_res)])
+        def row(a, b, c, d, e):
+            return '  '.join([pad(a, w_idx), pad(b, w_st), pad(c, w_cont), pad(d, w_pts), pad(e, w_res)])
 
-        say(row('账号', '状态', '连续签到', '结果'))
+        say(row('账号', '状态', '连续签到', '蜜糖', '结果'))
         for r in results:
             cont = '{} 天'.format(r.get('continues')) if r.get('continues') is not None else '-'
-            say(row(account_display(r), r.get('status', '-'), cont, _result_text(r)))
+            points = str(r.get('points')) if r.get('points') is not None else '-'
+            say(row(account_display(r), r.get('status', '-'), cont, points, _result_text(r)))
     else:
         for r in results:
             cont = '{} 天'.format(r.get('continues')) if r.get('continues') is not None else '-'
             say(cut('{} {} · 连续 {}'.format(account_display(r), r.get('status', '-'), cont), avail))
             prefix = '    结果：'
-            say(prefix + cut(_result_text(r), max(1, avail - dwidth(prefix))))
+            result_text = _result_text(r)
+            if r.get('points') is not None:
+                result_text = '蜜糖 {} · {}'.format(r.get('points'), result_text)
+            say(prefix + cut(result_text, max(1, avail - dwidth(prefix))))
     if bad:
         say('')
         say('失败原因')
