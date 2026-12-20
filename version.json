@@ -1,10 +1,10 @@
 {
   "yixingshudao": {
     "name": "yixingshudao",
-    "version": "1.0.2",
+    "version": "1.0.3",
     "url": "https:\/\/raw.githubusercontent.com\/Doraemon-6\/doraemon-ql\/main\/yixingshudao.py",
-    "updated": "2026-12-19",
-    "note": "增加积分功能"
+    "updated": "2026-12-20",
+    "note": "修复一点bug"
   },
   "mstgfqjd_qiandao": {
     "name": "mstgfqjd_qiandao",
