@@ -4,7 +4,8 @@
 MISTINE蜜丝婷官方旗舰店签到
 
 接口  ：GET https://h5.youzan.com/wscump/checkin/checkinV2.json 等（明文 HTTPS + access_token）
-说明  ：个人中心每日签到；重复执行安全：先查今日状态，已签到则跳过写接口。
+说明  ：个人中心每日签到；先取个人中心账户昵称脱敏后作显示名（取不到回退括号序号）；
+        重复执行安全：先查今日状态，已签到则跳过写接口。
 依赖  ：Python 3 标准库（无第三方包）
 
 环境变量
@@ -40,7 +41,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-__version__ = '1.0.0'
+__version__ = '1.0.1'
 
 # 更新源：全仓固定，不由脚本自定义
 UPDATE_REPO = 'Doraemon-6/doraemon-ql'
@@ -89,6 +90,11 @@ EXTRA_FTIME = 1797750606852
 PATH_INFO = '/wscump/checkin/check-in-info.json'
 PATH_ACTIVITY = '/wscump/checkin/get_activity_by_yzuid_v2.json'
 PATH_CHECKIN = '/wscump/checkin/checkinV2.json'
+PATH_USER = '/wscuser/membercenter/global.json'
+USER_ADAPTOR_COMPONENTS = (
+    'text,title,store,search,feature_video_search,coupon,cube_v3,notice,groupon,'
+    'points_goods,goods,goods_recommend,tag_list_top,tag_list_left,ump_seckill'
+)
 
 WECHAT_UA = (
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
@@ -167,10 +173,7 @@ def rule():
 
 
 def account_label(index):
-    """①..⑳；超过 20 个用括号数字。"""
-    circled = '①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳'
-    if 1 <= index <= len(circled):
-        return circled[index - 1]
+    """账号兜底序号统一用括号数字：(1)、(2)…；不再使用带圈数字。"""
     return '({})'.format(index)
 
 
@@ -180,6 +183,24 @@ def sanitize(text, token=None):
     if token:
         s = s.replace(str(token), '****')
     return s
+
+
+def mask_account_name(raw):
+    """账户名脱敏后用于展示；空值返回空串，原始值不落日志。"""
+    s = str(raw or '').strip()
+    if not s:
+        return ''
+    if s.isdigit():
+        if len(s) >= 11:
+            return s[:3] + '****' + s[-4:]
+        if len(s) >= 2:
+            return s[0] + '****' + s[-1]
+        return '****'
+    if len(s) == 1:
+        return '*'
+    if len(s) == 2:
+        return s[0] + '*'
+    return s[0] + '***' + s[-1]
 
 
 # ---------------------------------------------------------------------------
@@ -222,6 +243,43 @@ def build_headers():
         'sec-fetch-mode': 'cors',
         'sec-fetch-dest': 'empty',
         'referer': 'https://servicewechat.com/{}/{}/page-frame.html'.format(APP_ID, MINI_VERSION),
+    }
+
+
+def build_user_headers():
+    """个人中心账户信息接口的请求头，按抓包记录 1514 构造。"""
+    extra = {
+        'sid': EXTRA_SID,
+        'version': USER_VERSION,
+        'clientType': 'weapp-miniprogram',
+        'client': 'weapp',
+        'bizEnv': '',
+    }
+    return {
+        'user-agent': WECHAT_UA,
+        'app-mode': 'default',
+        'page-path': '[object Undefined]',
+        'xweb_xhr': '1',
+        'content-type': 'application/json',
+        'extra-data': json.dumps(extra, ensure_ascii=False, separators=(',', ':')),
+        'accept': '*/*',
+        'sec-fetch-site': 'cross-site',
+        'sec-fetch-mode': 'cors',
+        'sec-fetch-dest': 'empty',
+        'referer': 'https://servicewechat.com/{}/{}/page-frame.html'.format(APP_ID, MINI_VERSION),
+    }
+
+
+def build_user_params(token):
+    """个人中心账户信息接口的 query，按抓包记录 1514 构造。"""
+    return {
+        'kdt_id': KDT_ID,
+        'app_id': APP_ID,
+        'access_token': token,
+        'kdtId': KDT_ID,
+        'version': USER_VERSION,
+        'onlineKdtId': KDT_ID,
+        'adaptorComponents': USER_ADAPTOR_COMPONENTS,
     }
 
 
@@ -527,9 +585,10 @@ def _reward_text(data):
     return '、'.join(names) if names else (str(data.get('desc') or '') or '签到成功')
 
 
-def _result(index, ok, status, signed=False, already=False, continues=None, reward='', reason='', elapsed=0.0, after_error=''):
+def _result(index, ok, status, signed=False, already=False, continues=None, reward='', reason='', elapsed=0.0, after_error='', name=''):
     return {
         'index': index,
+        'name': name or '',
         'ok': bool(ok),
         'status': status,
         'signed': bool(signed),
@@ -542,17 +601,38 @@ def _result(index, ok, status, signed=False, already=False, continues=None, rewa
     }
 
 
+def account_display(r):
+    """汇总、失败原因、通知统一使用的账号显示名；无脱敏名称时回退括号序号。"""
+    return r.get('name') or account_label(r.get('index', 0))
+
+
+def fetch_account_name(token):
+    """读取个人中心账户名并脱敏；接口失败或字段缺失返回空串，不影响签到。"""
+    try:
+        data = request_api(PATH_USER, build_user_params(token), build_user_headers(), token)
+    except Exception:
+        return ''
+    user = data.get('user')
+    if not isinstance(user, dict):
+        return ''
+    return mask_account_name(user.get('nickName'))
+
+
 def run_account(token, index):
     """单账号签到：解析活动 -> 查状态 -> 未签才写 -> 复查；返回统一字典。"""
     started = time.time()
     if not TOKEN_RE.match(token or ''):
         return _result(index, False, '失败', reason='令牌格式异常，请重新获取（应为 16 到 128 位字母、数字、下划线或短横线）')
+    name = ''
     headers = build_headers()
     try:
         info = request_api(PATH_INFO, {'app_id': APP_ID, 'kdt_id': KDT_ID, 'access_token': token}, headers, token)
         checkin_id = _int_or_none(info.get('checkInId'))
         if checkin_id is None or checkin_id <= 0:
             raise ApiError('活动 ID 异常：{}'.format(info.get('checkInId')))
+
+        polite_sleep('请求间隔', 1, 3)
+        name = fetch_account_name(token)
 
         polite_sleep('请求间隔', 1, 3)
         activity = request_api(
@@ -562,10 +642,10 @@ def run_account(token, index):
             token,
         )
         if activity.get('isOpen') is False:
-            return _result(index, False, '未开放', reason='签到活动未开放（isOpen=false）', elapsed=time.time() - started)
+            return _result(index, False, '未开放', reason='签到活动未开放（isOpen=false）', elapsed=time.time() - started, name=name)
         continues = _int_or_none(activity.get('continuesDay'))
         if activity.get('isCheckin') is True:
-            return _result(index, True, '已签到', already=True, continues=continues, elapsed=time.time() - started)
+            return _result(index, True, '已签到', already=True, continues=continues, elapsed=time.time() - started, name=name)
 
         polite_sleep('请求间隔', 1, 3)
         reward = request_api(
@@ -575,7 +655,7 @@ def run_account(token, index):
             token,
         )
         if reward.get('success') is False:
-            return _result(index, False, '失败', continues=continues, reason=str(reward.get('desc') or reward.get('msg') or '签到接口返回 success=false'), elapsed=time.time() - started)
+            return _result(index, False, '失败', continues=continues, reason=str(reward.get('desc') or reward.get('msg') or '签到接口返回 success=false'), elapsed=time.time() - started, name=name)
         reward_name = _reward_text(reward)
 
         after = None
@@ -591,11 +671,11 @@ def run_account(token, index):
         except Exception as e:
             after_error = sanitize(str(e), token)
         after_cont = _int_or_none(after.get('continuesDay')) if isinstance(after, dict) else None
-        return _result(index, True, '签到成功', signed=True, continues=after_cont, reward=reward_name, elapsed=time.time() - started, after_error=after_error)
+        return _result(index, True, '签到成功', signed=True, continues=after_cont, reward=reward_name, elapsed=time.time() - started, after_error=after_error, name=name)
     except ApiError as e:
-        return _result(index, False, '失败', reason=sanitize(str(e), token), elapsed=time.time() - started)
+        return _result(index, False, '失败', reason=sanitize(str(e), token), elapsed=time.time() - started, name=name)
     except Exception as e:
-        return _result(index, False, '失败', reason='{}: {}'.format(type(e).__name__, sanitize(str(e), token)), elapsed=time.time() - started)
+        return _result(index, False, '失败', reason='{}: {}'.format(type(e).__name__, sanitize(str(e), token)), elapsed=time.time() - started, name=name)
 
 
 def _result_text(r):
@@ -617,27 +697,27 @@ def print_summary(results, elapsed):
     rule()
     say(fit('运行汇总（共 {} 个账号，用时 {:.1f} 秒）'.format(len(results), elapsed), avail))
     if WIDTH >= 60:
-        w_idx, w_st, w_cont = 4, 10, 8
+        w_idx, w_st, w_cont = 12, 10, 8
         w_res = avail - (w_idx + w_st + w_cont + 6)
 
         def row(a, b, c, d):
             return '  '.join([pad(a, w_idx), pad(b, w_st), pad(c, w_cont), pad(d, w_res)])
 
-        say(row('序号', '状态', '连续签到', '结果'))
+        say(row('账号', '状态', '连续签到', '结果'))
         for r in results:
             cont = '{} 天'.format(r.get('continues')) if r.get('continues') is not None else '-'
-            say(row(account_label(r['index']), r.get('status', '-'), cont, _result_text(r)))
+            say(row(account_display(r), r.get('status', '-'), cont, _result_text(r)))
     else:
         for r in results:
             cont = '{} 天'.format(r.get('continues')) if r.get('continues') is not None else '-'
-            say(cut('{} {} · 连续 {}'.format(account_label(r['index']), r.get('status', '-'), cont), avail))
+            say(cut('{} {} · 连续 {}'.format(account_display(r), r.get('status', '-'), cont), avail))
             prefix = '    结果：'
             say(prefix + cut(_result_text(r), max(1, avail - dwidth(prefix))))
     if bad:
         say('')
         say('失败原因')
         for r in bad:
-            prefix = '{}：'.format(account_label(r['index']))
+            prefix = '{}：'.format(account_display(r))
             say(prefix + cut(sanitize(r.get('reason') or '未知错误'), max(1, avail - dwidth(prefix))))
     say(fit('成功 {} 个，失败 {} 个，用时 {:.1f} 秒'.format(len(good), len(bad), elapsed), avail))
     return len(good), len(bad)
@@ -682,7 +762,7 @@ def main():
     lines = ['成功 {} 个，失败 {} 个，用时 {:.1f} 秒'.format(ok_count, bad_count, elapsed)]
     for r in results:
         if not r.get('ok'):
-            lines.append('账号{}：{}'.format(account_label(r['index']), r.get('reason') or '未知错误'))
+            lines.append('账号{}：{}'.format(account_display(r), r.get('reason') or '未知错误'))
     notify('MISTINE蜜丝婷官方旗舰店签到', '\n'.join(lines))
     return 0 if ok_count else 1
 
