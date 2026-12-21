@@ -47,6 +47,7 @@ doraemon-ql/
 ├── STOKKE.PY               # Python 脚本
 ├── wps.py                  # Python 脚本
 ├── yixingshudao.py         # 小程序每日签到
+├── zrt_hyzx_qiandao.py     # 每日签到
 ├── 一点万象.py                 # Python 脚本
 ├── 万家乐.py                  # Python 脚本
 ├── 叭卦优选.py                 # Python 脚本
@@ -156,6 +157,7 @@ python3 xxx.py
 | `金徽酒会员.py` | Python | 待补充 | 无 |
 | `飞蚂蚁旧衣回收.py` | Python | 待补充 | `FMYHS` |
 | `飞鹤·北纬 47 度好物（原星妈优选）.py` | Python | 待补充 | 无 |
+| `zrt_hyzx_qiandao.py` | Python | 每日签到 | `ZRT_HYZX_TOKEN` |
 
 > 新增脚本时同步更新这张表，方便在面板里对照。
 
