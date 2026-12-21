@@ -26,5 +26,12 @@
     "url": "https:\/\/raw.githubusercontent.com\/Doraemon-6\/doraemon-ql\/main\/smhy_renwu.py",
     "updated": "2026-12-21",
     "note": ""
+  },
+  "dtb_renwu": {
+    "name": "dtb_renwu",
+    "version": "1.0.0",
+    "url": "https:\/\/raw.githubusercontent.com\/Doraemon-6\/doraemon-ql\/main\/dtb_renwu.py",
+    "updated": "2026-12-21",
+    "note": ""
   }
 }
