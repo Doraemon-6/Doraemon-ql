@@ -12,5 +12,12 @@
     "url": "https:\/\/raw.githubusercontent.com\/Doraemon-6\/doraemon-ql\/main\/mstgfqjd_qiandao.py",
     "updated": "2026-12-20",
     "note": "修复一点bug"
+  },
+  "zrt_hyzx_qiandao": {
+    "name": "zrt_hyzx_qiandao",
+    "version": "1.0.0",
+    "url": "https:\/\/raw.githubusercontent.com\/Doraemon-6\/doraemon-ql\/main\/zrt_hyzx_qiandao.py",
+    "updated": "2026-12-21",
+    "note": ""
   }
 }
