@@ -1,19 +1,21 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+# cron: 17 8 * * *
 """
 MISTINE蜜丝婷官方旗舰店签到
 
 接口  ：GET https://h5.youzan.com/wscump/checkin/checkinV2.json、/wscump/integral/user_points.json 等（明文 HTTPS + access_token）
 说明  ：个人中心每日签到；先取个人中心账户昵称脱敏后作显示名（取不到回退括号序号）；
         重复执行安全：先查今日状态，已签到则跳过写接口；成功后只读查询当前蜜糖余额。
+入口  ：微信小程序「MISTINE蜜丝婷官方旗舰店」→ 个人中心 / 会员中心 → 签到
 依赖  ：Python 3 标准库（无第三方包）
 
 环境变量
 --------
 MSTGFQJD_LINGPAI      必填。签到令牌（access_token），多账号用 @ 或 # 分割
 MSTGFQJD_CHAOSHI      可选。单次请求超时（秒），默认 20
-MSTGFQJD_YANCHI_ZUIXIAO  可选。账号间最小随机延迟（秒），默认 8
-MSTGFQJD_YANCHI_ZUIDA    可选。账号间最大随机延迟（秒），默认 25
+MSTGFQJD_YANCHI_ZUIXIAO  可选。账号间最小随机延迟（秒），默认 2
+MSTGFQJD_YANCHI_ZUIDA    可选。账号间最大随机延迟（秒），默认 5
 SDJ_WIDTH             可选。输出宽度（40、80 等）；未设置时依次取 COLUMNS、终端宽度、80
 COLUMNS               可选。SDJ_WIDTH 未设置时的输出宽度
 
@@ -42,7 +44,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-__version__ = '1.0.1'
+__version__ = '1.0.2'
 
 # 更新源：全仓固定，不由脚本自定义
 UPDATE_REPO = 'Doraemon-6/doraemon-ql'
@@ -85,8 +87,8 @@ USER_VERSION = '2.251.7.101'
 MINI_VERSION = '145'
 TIMEOUT = max(1, _env_int('MSTGFQJD_CHAOSHI', 20))
 INSTALL_TIMEOUT = 180
-DELAY_MIN = max(1, _env_int('MSTGFQJD_YANCHI_ZUIXIAO', 8))
-DELAY_MAX = max(DELAY_MIN, _env_int('MSTGFQJD_YANCHI_ZUIDA', 25))
+DELAY_MIN = max(1, _env_int('MSTGFQJD_YANCHI_ZUIXIAO', 2))
+DELAY_MAX = max(DELAY_MIN, _env_int('MSTGFQJD_YANCHI_ZUIDA', 5))
 _width = _env_int('SDJ_WIDTH', 0) or _env_int('COLUMNS', 0)
 if not _width:
     _width = getattr(shutil.get_terminal_size((80, 24)), 'columns', 80)
