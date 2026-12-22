@@ -46,6 +46,7 @@ doraemon-ql/
 ├── Babycare.py             # Python 脚本
 ├── breo.py                 # Python 脚本
 ├── dtb_renwu.py            # 新用户 0.3+积分任务
+├── fxs_renwu.py            # 每日任务
 ├── hzlt.py                 # Python 脚本
 ├── KSOEUR.py               # Python 脚本
 ├── mstgfqjd_qiandao.py     # Python 脚本
@@ -166,6 +167,7 @@ python3 xxx.py
 | `zrt_hyzx_qiandao.py` | Python | 每日签到 | `ZRT_HYZX_TOKEN` |
 | `smhy_renwu.py` | Python | 点赞、分享、发帖、评论 | `SEMIR_UNION_ID或者SEMIR_TOKEN` |
 | `dtb_renwu.py` | Python | 新用户 0.3+积分任务 | `DTB_TOKEN` |
+| `fxs_renwu.py` | Python | 每日任务 | `FXS_CONFIG` |
 
 > 新增脚本时同步更新这张表，方便在面板里对照。
 
