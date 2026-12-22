@@ -1,6 +1,8 @@
 # Doraemon脚本库
 原仓库:https://github.com/3288588344/toulu.git
 公众号:哆啦a梦的藏宝箱
+Tg群https://t.me/Doraemon_ql
+
 
 个人自用的脚本集合库，用来放签到、自动化一类的日常任务。脚本以 **Python** 和 **JavaScript** 两种语言为主，一个脚本解决一件事，不依赖面板改造，拷进脚本目录就能跑。
 
