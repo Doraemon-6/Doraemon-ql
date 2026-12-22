@@ -29,7 +29,7 @@
   },
   "dtb_renwu": {
     "name": "dtb_renwu",
-    "version": "1.0.3",
+    "version": "1.0.2",
     "url": "https://raw.githubusercontent.com/Doraemon-6/doraemon-ql/main/dtb_renwu.py",
     "updated": "2026-12-22",
     "note": "修复青龙单独部署时缺少依赖模块导致无法运行的问题"
