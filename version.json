@@ -32,6 +32,6 @@
     "version": "1.0.2",
     "url": "https://raw.githubusercontent.com/Doraemon-6/doraemon-ql/main/dtb_renwu.py",
     "updated": "2026-12-22",
-    "note": "移除脚本内算法说明与逆向目录引用，仅保留运行所需实现"
+    "note": "优化签到、邀请与积分任务，设置每日 08:27 定时运行"
   }
 }
