@@ -4,7 +4,7 @@
     "version": "1.0.4",
     "url": "https://raw.githubusercontent.com/Doraemon-6/doraemon-ql/main/yixingshudao.py",
     "updated": "2026-12-22",
-    "note": "新增备注自动同步、token 失效识别与提示优化、cron 定时注解（每日 08:07）"
+    "note": "优化每日签到与积分查询，新增账号备注自动同步和 token 过期提醒，设置每日 08:07 定时运行"
   },
   "mstgfqjd_qiandao": {
     "name": "mstgfqjd_qiandao",
