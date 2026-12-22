@@ -4,7 +4,7 @@
 """
 点团帮任务
 
-接口  ：https://gateway.shangbangshichiguan.com/（明文 HTTPS JSON + token + HMAC-SHA256 签名）
+接口  ：https://gateway.shangbangshichiguan.com/
 说明  ：默认检查/绑定邀请码并查看状态；--execute 执行可自动福利任务、积分任务与签到，重复执行安全。
 入口  ：微信小程序「点团帮丨外卖霸王餐0元优惠红包」→ 推广/新人福利/会员任务中心
 依赖  ：cryptography（缺失时自动安装）
@@ -48,7 +48,7 @@ import urllib.error
 import urllib.request
 import uuid
 
-__version__ = '1.0.1'
+__version__ = '1.0.2'
 
 # 更新源：全仓固定，不由脚本自定义
 UPDATE_REPO = 'Doraemon-6/doraemon-ql'
@@ -904,7 +904,7 @@ def main():
     ap = argparse.ArgumentParser(description='点团帮：邀请码绑定 + 自动任务')
     ap.add_argument('--state', default=DEFAULT_STATE, help='保存 token/sign 的本地 JSON')
     ap.add_argument('--token', default=None, help='直接指定 token（也可用 DTB_TOKEN 环境变量，多账号用 @ 或 # 分割）')
-    ap.add_argument('--rehandshake', action='store_true', help='强制重新走 getSignSecret RSA 握手')
+    ap.add_argument('--rehandshake', action='store_true', help='强制重新握手')
     ap.add_argument('--execute', action='store_true', help='真实执行：邀请码 + 福利 22/23/24 + 积分 VIDEO/MT_CPS/GEAR_TASK_1 + 签到')
     ap.add_argument('--json', action='store_true', help='只输出 JSON 状态（不打印普通日志）')
     ap.add_argument('--invite-code', default=DEFAULT_INVITE_CODE, help='默认邀请码（默认 {}）'.format(DEFAULT_INVITE_CODE))
