@@ -31,7 +31,9 @@ python3 dtb_renwu.py --update --force  # 版本号相同也强制覆盖
 青龙用法：把 dtb_renwu.py 放到脚本目录，定时任务填 `task dtb_renwu.py`。
 """
 import argparse
+import base64
 import hashlib
+import hmac
 import http.client
 import importlib.util
 import json
@@ -39,16 +41,19 @@ import os
 import random
 import re
 import shutil
+import ssl
 import stat
+import string
 import subprocess
 import sys
 import time
 import unicodedata
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 
-__version__ = '1.0.2'
+__version__ = '1.0.3'
 
 # 更新源：全仓固定，不由脚本自定义
 UPDATE_REPO = 'Doraemon-6/doraemon-ql'
@@ -452,8 +457,185 @@ def polite_sleep():
 if not ensure_deps():
     sys.exit(1)
 
-sys.path.insert(0, HERE)
-from dtb_client import DtbClient  # noqa: E402
+from cryptography.hazmat.primitives import serialization  # noqa: E402
+from cryptography.hazmat.primitives.asymmetric import padding, rsa  # noqa: E402
+
+
+APP_ID = 'wx9034707b92b7a418'
+CLIENT_VERSION = '2.1.28'
+SERVER_PUB_B64 = (
+    'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAjFjYVTnbVABs75qyz7jjD0W1gTHXz26aCvH0CkGgw83eDfHfEgwCCdsbKC4ek75M40/'
+    'RJGwCTynr3A9eAlPP+HQGSWSFGJz5VU1NnlldEHWsEWwICay/UZTeRYBMMIJYB0Y95yVeQsYt5kbN1ZORaprbsMH73CCQ3X85nIDAk2/fg8PyUZCQTdLkLtDdnUySZ8CQ5uZXA2CI7sv/3wg3fIuJOZ/nj1i6Dwbb2WrRTRXnmqKI0wMeTxFvWMzCKD8IdUsUUc8KobnksAKtCZWZGpb3bxttRf9GRMtelcJNb2cmmFsGixIGsUhifn7k7DVsCNmB99RVPBLEnhMD+TX9awIDAQAB'
+)
+UA_POOL = [
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/144.0.0.0 Safari/537.36 MicroMessenger/7.0.20.1781(0x6700143B) NetType/WIFI MiniProgramEnv/Windows WindowsWechat/WMPF WindowsWechat(0x63090a13) XWEB/26318',
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36 MicroMessenger/7.0.20.1781(0x6700143B) NetType/WIFI MiniProgramEnv/Windows WindowsWechat/WMPF WindowsWechat(0x63090a13) XWEB/25931',
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36 MicroMessenger/7.0.20.1781(0x6700143B) NetType/WIFI MiniProgramEnv/Windows WindowsWechat/WMPF WindowsWechat(0x63090a13) XWEB/25558',
+]
+
+
+def randstr(n):
+    return ''.join(random.choice(string.ascii_letters + string.digits) for _ in range(n))
+
+
+def make_keypair():
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=1024)
+    pub_pem = private_key.public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+    ).decode()
+    pub_b64 = ''.join(line for line in pub_pem.splitlines() if not line.startswith('-----'))
+    server_pub = serialization.load_der_public_key(base64.b64decode(SERVER_PUB_B64))
+    enc_pub = server_pub.encrypt(pub_b64.encode(), padding.PKCS1v15())
+    return private_key, base64.b64encode(enc_pub).decode()
+
+
+def rsa_decrypt(private_key, b64_cipher):
+    return private_key.decrypt(base64.b64decode(b64_cipher), padding.PKCS1v15()).decode()
+
+
+class DtbClient:
+    def __init__(self, token, state_path=None):
+        self.token = token
+        self.state_path = state_path or DEFAULT_STATE
+        self.state = {}
+        if os.path.exists(self.state_path):
+            try:
+                with open(self.state_path, encoding='utf-8') as f:
+                    self.state = json.load(f)
+            except Exception:
+                self.state = {}
+        if self.state.get('token') and self.state['token'] != token:
+            self.state = {'token': token}
+        self.state['token'] = token
+
+    def save(self):
+        os.makedirs(os.path.dirname(self.state_path), exist_ok=True)
+        with open(self.state_path, 'w', encoding='utf-8') as f:
+            json.dump(self.state, f, ensure_ascii=False, indent=2)
+        try:
+            os.chmod(self.state_path, 0o600)
+        except Exception:
+            pass
+
+    def _raw(self, method, path, params=None, body=None, content_type='application/json', headers=None, timeout=None):
+        if timeout is None:
+            try:
+                timeout = max(1, int(os.getenv('DTB_TIMEOUT', '20') or 20))
+            except ValueError:
+                timeout = 20
+        url = API_BASE + '/' + path.lstrip('/')
+        hdrs = {
+            'token': self.token,
+            'xweb_xhr': '1',
+            'timeout': str(int(timeout * 1000)),
+            'deviceType': 'WX_APP',
+            'random': randstr(12),
+            'User-Agent': random.choice(UA_POOL),
+            'Content-Type': 'application/x-www-form-urlencoded' if method.upper() == 'GET' else content_type,
+            'version': CLIENT_VERSION,
+            'Accept': '*/*',
+            'Sec-Fetch-Site': 'cross-site',
+            'Sec-Fetch-Mode': 'cors',
+            'Sec-Fetch-Dest': 'empty',
+            'Referer': 'https://servicewechat.com/{}/33/page-frame.html'.format(APP_ID),
+            'Accept-Encoding': 'gzip, deflate, br',
+            'Accept-Language': 'zh-CN,zh;q=0.9',
+        }
+        if headers:
+            hdrs.update(headers)
+        data = None
+        path_query = '/' + path.lstrip('/')
+        if method.upper() == 'GET':
+            if params:
+                path_query += '?' + urllib.parse.urlencode(params)
+        else:
+            if content_type == 'application/json':
+                data = json.dumps(body if body is not None else {}, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+            else:
+                data = urllib.parse.urlencode(body or {}, doseq=True).encode('utf-8')
+            hdrs['Content-Length'] = str(len(data))
+        conn = http.client.HTTPSConnection('gateway.shangbangshichiguan.com', 443, timeout=timeout, context=ssl.create_default_context())
+        try:
+            conn.putrequest(method.upper(), path_query, skip_accept_encoding=True)
+            for k, v in hdrs.items():
+                conn.putheader(k, v)
+            conn.endheaders(data)
+            r = conn.getresponse()
+            raw = r.read()
+            text = raw.decode('utf-8', 'replace')
+            try:
+                return r.status, json.loads(text)
+            except Exception:
+                return r.status, {'raw': text[:1000]}
+        finally:
+            conn.close()
+
+    @staticmethod
+    def _clean_params(params):
+        out = {}
+        for k, v in (params or {}).items():
+            if v is None:
+                continue
+            if isinstance(v, str) and (v.strip() == '' or v.strip('\u3164\ufeff\u202a\u0000\u2800\u180e\u200c\n\u2028\u2029') == ''):
+                continue
+            out[k] = v
+        return out
+
+    @staticmethod
+    def _stringify(v):
+        if isinstance(v, list):
+            cleaned = []
+            for item in v:
+                if isinstance(item, dict):
+                    item = {k: val for k, val in item.items() if val is not None}
+                cleaned.append(item)
+            return json.dumps(cleaned, ensure_ascii=False, separators=(',', ':'))
+        if isinstance(v, bool):
+            return 'true' if v else 'false'
+        return str(v)
+
+    @classmethod
+    def sign(cls, params, secret, timestamp, noncestr, request_uri):
+        merged = dict(params or {})
+        merged.update({'timestamp': timestamp, 'noncestr': noncestr, 'requestUri': request_uri})
+        cleaned = cls._clean_params(merged)
+        qs = '&'.join('{}={}'.format(k, cls._stringify(cleaned[k])) for k in sorted(cleaned.keys()))
+        return qs, hmac.new(secret.encode(), qs.encode(), hashlib.sha256).hexdigest()
+
+    def handshake(self):
+        private_key, rsa_key = make_keypair()
+        status, resp = self._raw('POST', '/user/config/system/getSignSecret', body={'rsaKey': rsa_key})
+        if resp.get('code') != 200:
+            raise RuntimeError('getSignSecret failed: {}'.format(resp))
+        data = resp['data']
+        sign_version = rsa_decrypt(private_key, data['userReVe'])
+        sign_re = rsa_decrypt(private_key, data['userRe'])
+        self.state.update({'token': self.token, 'sign_version': sign_version, 'sign_re': sign_re, 'updated_at': int(time.time())})
+        self.save()
+        return self.state
+
+    def request(self, method, path, params=None, body=None, content_type='application/json', signed=True, use_state=True):
+        params = params or {}
+        rel = path.lstrip('/')
+        if rel.startswith('user/'):
+            rel = rel[len('user/'):]
+        elif rel.startswith('member/'):
+            rel = rel[len('member/'):]
+        uri = '/' + rel.lstrip('/')
+        headers = {}
+        if signed and use_state:
+            secret = self.state.get('sign_re')
+            sign_version = self.state.get('sign_version')
+            if not secret or not sign_version:
+                raise RuntimeError('no sign secret; run handshake first')
+            ts = int(time.time() * 1000)
+            nonce = randstr(16)
+            sign_params = dict(params)
+            if method.upper() != 'GET' and isinstance(body, dict) and content_type == 'application/json':
+                sign_params.update(body)
+            qs, signature = self.sign(sign_params, secret, ts, nonce, uri)
+            headers.update({'sign-version': sign_version, 'timestamp': str(ts), 'noncestr': nonce, 'signature': signature})
+        return self._raw(method, path, params=params if method.upper() == 'GET' else None, body=body, content_type=content_type, headers=headers)
 
 
 class Runner:
