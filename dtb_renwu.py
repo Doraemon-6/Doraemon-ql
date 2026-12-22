@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+# cron: 27 8 * * *
 """
 点团帮任务
 
@@ -8,6 +9,8 @@
 入口  ：微信小程序「点团帮丨外卖霸王餐0元优惠红包」→ 推广/新人福利/会员任务中心
 依赖  ：cryptography（缺失时自动安装）
 
+备注  ：鉴权算法为 RSA-1024/2048 PKCS#1 v1.5 会话密钥交换（POST /user/config/system/getSignSecret）
+        + HMAC-SHA256 请求签名；独立成品算法、说明与验证向量见 `逆向成品算法输出目录/点团帮/`。
 
 环境变量
 --------
@@ -47,7 +50,7 @@ import urllib.error
 import urllib.request
 import uuid
 
-__version__ = '1.0.0'
+__version__ = '1.0.1'
 
 # 更新源：全仓固定，不由脚本自定义
 UPDATE_REPO = 'Doraemon-6/doraemon-ql'
