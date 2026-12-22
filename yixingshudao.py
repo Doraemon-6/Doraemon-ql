@@ -1,19 +1,22 @@
+# -*- coding: utf-8 -*-
+# cron: 7 8 * * *
 """
 易行蜀道签到
-
 
 接口  ：POST https://sdjtsjf.shudaodsj.com/api/benefit/check-in/user/submit
 说明  ：同一天重复提交只会返回当天已有的签到记录，不会重复发积分，
         所以脚本一天跑多次是安全的。
+入口  ：微信小程序「易行蜀道」→ 签到入口 → 每日签到
 依赖  ：无（仅标准库）
 
 环境变量
 --------
 SDJTSJF_TOKEN   必填。账号令牌（抓包里的 Authorization: Bearer xxx 的 xxx 部分）。
                 多账号用 @ 或 # 分割，例如：token1@token2#token3
-SDJ_DELAY_MIN   可选。账号之间的最小随机延迟（秒），默认 8
-SDJ_DELAY_MAX   可选。账号之间的最大随机延迟（秒），默认 25
+SDJ_DELAY_MIN   可选。账号之间的最小随机延迟（秒），默认 2
+SDJ_DELAY_MAX   可选。账号之间的最大随机延迟（秒），默认 5
 SDJ_TIMEOUT     可选。单次请求超时（秒），默认 20
+QL_DB           可选。本地配置，无需接口获取。青龙面板 SQLite 数据库路径；默认 ${QL_DIR:-/ql}/data/db/database.sqlite，仅在文件存在（青龙容器内运行）时启用备注同步
 
 自动更新
 --------
@@ -22,6 +25,8 @@ python3 yixingshudao.py --check    # 只检查不写入
 python3 yixingshudao.py --update --force   # 版本号相同也强制覆盖
 
 青龙用法：把本文件放到脚本目录，定时任务填 `task yixingshudao.py`
+
+备注同步：在青龙面板内运行时，脚本取到脱敏账号名（123****1234 或脱敏昵称）后直接更新本地 SQLite 数据库 Envs 表：把本次使用的凭据环境变量 SDJTSJF_TOKEN 的 remarks 字段改为「易行蜀道：账号名」，多账号用「、」连接（如 易行蜀道：131****0936、138****5678）；只改备注列，不调用任何外部接口。本地运行时找不到数据库文件则静默跳过；失败只提示、不改变退出码。
 """
 
 import os
@@ -33,13 +38,14 @@ import http.client
 import base64
 import random
 import shutil
+import sqlite3
 import unicodedata
 import importlib.util
 import subprocess
 import urllib.error
 import urllib.request
 
-__version__ = '1.0.3'
+__version__ = '1.0.4'
 
 API_BASE = os.getenv('SDJ_API_BASE', 'https://sdjtsjf.shudaodsj.com/api').rstrip('/')
 APPID = os.getenv('SDJ_APPID', 'wxae3aa873b2dfd3b9')
@@ -470,10 +476,10 @@ def parse_tokens():
 
 def parse_delay():
     try:
-        lo = float(os.getenv('SDJ_DELAY_MIN', '8') or 8)
-        hi = float(os.getenv('SDJ_DELAY_MAX', '25') or 25)
+        lo = float(os.getenv('SDJ_DELAY_MIN', '2') or 2)
+        hi = float(os.getenv('SDJ_DELAY_MAX', '5') or 5)
     except ValueError:
-        lo, hi = 8.0, 25.0
+        lo, hi = 2.0, 5.0
     lo = max(1.0, lo)
     hi = max(lo, hi)
     return lo, hi
@@ -495,8 +501,20 @@ def mask_phone(text):
     return text
 
 
+def mask_nickname(text):
+    """昵称脱敏：长度 >=3 保留首尾，中间 ***；2 字保留首字；1 字 *。"""
+    s = str(text or '').strip()
+    if len(s) >= 3:
+        return s[0] + '***' + s[-1]
+    if len(s) == 2:
+        return s[0] + '*'
+    if len(s) == 1:
+        return '*'
+    return ''
+
+
 def pick_name(payload, profile, index):
-    nick = str((profile or {}).get('nickname') or '').strip()
+    nick = mask_nickname((profile or {}).get('nickname'))
     phone = str((profile or {}).get('phone') or (profile or {}).get('username') or '').strip()
     if nick and phone:
         return '{}·{}'.format(nick, mask_phone(phone))
@@ -506,6 +524,88 @@ def pick_name(payload, profile, index):
         return mask_phone(phone)
     sub = str(payload.get('sub') or payload.get('username') or '').strip()
     return mask_phone(sub) if sub else '账号{}'.format(index)
+
+
+# ---------------------------------------------------------------------------
+# 青龙环境变量备注同步（本地 SQLite；只改 Envs.remarks，不调用外部接口）
+# ---------------------------------------------------------------------------
+
+REMARK_ENV_NAMES = ('SDJTSJF_TOKEN',)
+REMARK_PROJECT = '易行蜀道'
+
+
+def _ql_db_path():
+    explicit = (os.getenv('QL_DB') or '').strip().strip('"').strip("'")
+    if explicit:
+        return explicit
+    root = (os.getenv('QL_DIR') or '').strip() or '/ql'
+    return os.path.join(root, 'data', 'db', 'database.sqlite')
+
+
+def remark_env_names():
+    """本次实际生效的凭据环境变量名；值来自凭据文件或命令行时返回空列表。"""
+    return [name for name in REMARK_ENV_NAMES if (os.getenv(name) or '').strip()]
+
+
+def remark_account_names(results):
+    """汇总本次成功取得的脱敏显示名，去重保序；序号回退值不计入。"""
+    names, seen = [], set()
+    for result in results or []:
+        name = re.sub(r'\s+', ' ', str((result or {}).get('name') or '')).strip()
+        if not name or re.fullmatch(r'\(\d+\)', name) or re.fullmatch(r'账号\d+', name) or name == '未知账号' or name in seen:
+            continue
+        seen.add(name)
+        names.append(name)
+    return names
+
+
+def sync_env_remarks(results):
+    """把本次取到的脱敏账号名写入青龙环境变量「备注」（Envs.remarks）。
+
+    青龙面板与脚本在同一容器/主机本地运行，直接改本地 SQLite 即可，无需任何 HTTP 调用。
+    返回一行状态文本；未在青龙环境运行、无需变更时返回空串；失败不抛异常、不影响退出码。
+    """
+    names = remark_account_names(results)
+    targets = remark_env_names()
+    if not names or not targets:
+        return ''
+    db_path = _ql_db_path()
+    if not os.path.isfile(db_path):
+        return ''
+    remark = '{}：{}'.format(REMARK_PROJECT, '、'.join(names))
+    placeholders = ','.join('?' for _ in targets)
+    try:
+        conn = sqlite3.connect(db_path, timeout=10)
+    except sqlite3.Error as e:
+        return '✗ 备注同步失败：打开青龙数据库失败（{}）'.format(type(e).__name__)
+    try:
+        with conn:
+            has_table = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='Envs'").fetchone()
+            if not has_table:
+                return '… 备注同步跳过：青龙数据库缺少 Envs 表'
+            cols = {row[1] for row in conn.execute('PRAGMA table_info(Envs)').fetchall()}
+            if 'remarks' not in cols or 'name' not in cols:
+                return '… 备注同步跳过：Envs 表缺少 remarks 字段'
+            rows = conn.execute(
+                'SELECT id, name, remarks FROM Envs WHERE name IN ({})'.format(placeholders), targets).fetchall()
+            if not rows:
+                return '… 备注同步跳过：青龙环境变量中未找到 {}'.format('、'.join(targets))
+            changed = []
+            for env_id, env_name, old in rows:
+                if (old or '') == remark:
+                    continue
+                cur = conn.execute('UPDATE Envs SET remarks = ? WHERE id = ? AND name = ?',
+                                   (remark, env_id, env_name))
+                if cur.rowcount and str(env_name) not in changed:
+                    changed.append(str(env_name))
+        if changed:
+            return '✓ 备注已同步 → {}'.format(remark)
+        return ''
+    except sqlite3.Error as e:
+        return '✗ 备注同步失败：{}'.format(type(e).__name__)
+    finally:
+        conn.close()
 
 
 def build_headers(token, openid):
@@ -549,13 +649,36 @@ def http_json(method, path, headers, body=None):
         return status, None, raw
 
 
-def fetch_profile(headers):
+TOKEN_INVALID_HINTS = (
+    '用户信息不存在', '用户不存在', '获取当前用户信息失败', '登录已过期', '登录过期',
+    '令牌失效', '令牌已过期', '未登录', '登录失效', '重新登录', 'token不能为空',
+    'usertoken', 'user token', '访问受限', '登录受限',
+)
+
+
+def is_token_invalid_message(msg):
+    """判断业务提示是否属于登录态/令牌失效（服务端可能返回 HTTP 200 + 业务码 1）。"""
+    text = str(msg or '').strip().lower()
+    return bool(text) and any(hint in text for hint in TOKEN_INVALID_HINTS)
+
+
+def fetch_profile_result(headers):
+    """读取个人资料；返回 (profile, 令牌失效原因)。"""
     status, data, _ = http_json('GET', '/app/appuser/info', headers)
+    if status in (401, 424):
+        return {}, 'token 已失效（HTTP {}）'.format(status)
     if status == 200 and isinstance(data, dict):
-        app_user = (data.get('data') or {}).get('appUser')
-        if isinstance(app_user, dict):
-            return app_user
-    return {}
+        app_user = (data.get('data') or {}).get('appUser') if isinstance(data.get('data'), dict) else None
+        if isinstance(app_user, dict) and app_user:
+            return app_user, ''
+        msg = str(data.get('msg') or data.get('message') or '').strip()
+        if data.get('code') not in (0, None) and is_token_invalid_message(msg):
+            return {}, 'token 已失效（业务码 {}：{}）'.format(data.get('code'), msg)
+    return {}, ''
+
+
+def fetch_profile(headers):
+    return fetch_profile_result(headers)[0]
 
 
 def fetch_points(headers):
@@ -567,8 +690,17 @@ def fetch_points(headers):
     return None
 
 
+def account_label(result, index=None):
+    """返回账号显示名；没有名字时回退括号序号 (N)。"""
+    name = str((result or {}).get('name') or '').strip()
+    if name:
+        return name
+    no = (result or {}).get('index') or index
+    return '({})'.format(no) if no else '账号'
+
+
 def print_head(index, name):
-    say(paint(' {} '.format(mark(index)), '36') + paint(cut(name, WIDTH - 3), '1'))
+    say(' ' + paint(cut(account_label({'name': name, 'index': index}), WIDTH - 2), '1'))
 
 
 def print_fail(msg):
@@ -578,26 +710,30 @@ def print_fail(msg):
 def run_account(token, index):
     payload = jwt_payload(token)
     openid = payload.get('open_id')
-    result = {'name': pick_name(payload, {}, index), 'ok': False, 'msg': '',
+    result = {'index': index, 'name': pick_name(payload, {}, index), 'ok': False, 'msg': '',
               'days': None, 'round': None, 'points': None, 'balance': None}
 
     exp = payload.get('exp')
     if isinstance(exp, int) and exp < int(time.time()):
-        result['msg'] = '令牌已过期（{}），请重新抓包'.format(
+        result['msg'] = 'token 已过期（{}），请重新抓包替换 SDJTSJF_TOKEN 中对应 token'.format(
             time.strftime('%Y-%m-%d %H:%M', time.localtime(exp)))
         print_head(index, result['name'])
         print_fail(result['msg'])
         return result
 
     headers = build_headers(token, openid)
-    profile = fetch_profile(headers)
+    profile, profile_reason = fetch_profile_result(headers)
     result['name'] = pick_name(payload, profile, index)
     name = result['name']
     print_head(index, name)
+    if profile_reason:
+        result['msg'] = '{}，请重新抓包替换 SDJTSJF_TOKEN 中对应 token'.format(profile_reason)
+        print_fail(result['msg'])
+        return result
 
     status, data, raw = http_json('POST', '/benefit/check-in/user/submit', headers, body={})
     if status in (401, 424):
-        result['msg'] = '令牌失效（HTTP {}），请重新抓包'.format(status)
+        result['msg'] = 'token 已失效（HTTP {}），请重新抓包替换 SDJTSJF_TOKEN 中对应 token'.format(status)
         print_fail(result['msg'])
         return result
     if status != 200 or not isinstance(data, dict):
@@ -607,7 +743,11 @@ def run_account(token, index):
 
     body = data.get('data') or {}
     if data.get('code') != 0 or not body.get('success'):
-        result['msg'] = '签到未成功，code={} {}'.format(data.get('code'), data.get('msg') or '')
+        msg = str(data.get('msg') or '').strip()
+        if is_token_invalid_message(msg):
+            result['msg'] = 'token 已失效（业务码 {}：{}），请重新抓包替换 SDJTSJF_TOKEN 中对应 token'.format(data.get('code'), msg)
+        else:
+            result['msg'] = '签到未成功，code={} {}'.format(data.get('code'), msg)
         print_fail(result['msg'].strip())
         return result
 
@@ -647,7 +787,8 @@ def run_account(token, index):
 def print_summary(results, seconds):
     ok = [r for r in results if r['ok']]
     bad = [r for r in results if not r['ok']]
-    name_w = max([dwidth('账号')] + [dwidth(r['name']) for r in results]) + 2
+    labels = [account_label(r) for r in results]
+    name_w = max([dwidth('账号')] + [dwidth(x) for x in labels]) + 2
     table_mode = (7 + name_w + 8 + 7 + 7 + 9) <= WIDTH
 
     say()
@@ -660,26 +801,27 @@ def print_summary(results, seconds):
 
     if table_mode:
         say(paint(' 状态  ' + pad('账号', name_w) + pad('连续', 8) + pad('本轮', 7) + pad('今日', 7) + '余额', '1'))
-        for r in results:
+        for r, label in zip(results, labels):
             if r['ok']:
                 say(' ' + paint('✓', '32') + '     '
-                    + pad(r['name'], name_w)
+                    + pad(label, name_w)
                     + pad('{} 天'.format(r['days']) if r['days'] is not None else '—', 8)
                     + pad(r['round'] if r['round'] is not None else '—', 7)
                     + pad('+{}'.format(r['points'] if r['points'] is not None else '—'), 7)
                     + fmt_points(r['balance']))
             else:
                 say(' ' + paint('✗', '31') + '     '
-                    + pad(r['name'], name_w) + pad('—', 8) + pad('—', 7) + pad('—', 7) + '—')
+                    + pad(label, name_w) + pad('—', 8) + pad('—', 7) + pad('—', 7) + '—')
         if bad:
             say()
             say(paint(' 失败原因', '1'))
-            for r in bad:
-                say('     · ' + pad(r['name'], name_w) + r['msg'])
+            for r, label in zip(results, labels):
+                if not r['ok']:
+                    say('     · ' + pad(label, name_w) + r['msg'])
     else:
-        for r in results:
+        for r, label in zip(results, labels):
             if r['ok']:
-                say(' ' + paint('✓', '32') + ' ' + paint(cut(r['name'], WIDTH - 3), '1'))
+                say(' ' + paint('✓', '32') + ' ' + paint(cut(label, WIDTH - 3), '1'))
                 say('    ' + fit([
                     '连续 {} 天 · 第 {} 天 · +{} · 余额 {}'.format(
                         r['days'] if r['days'] is not None else '—',
@@ -697,10 +839,16 @@ def print_summary(results, seconds):
                         fmt_points(r['balance'])),
                 ]))
             else:
-                say(' ' + paint('✗', '31') + ' ' + paint(cut(r['name'], WIDTH - 3), '1'))
+                say(' ' + paint('✗', '31') + ' ' + paint(cut(label, WIDTH - 3), '1'))
                 say('    ' + paint(r['msg'], '2'))
     rule()
     return ok, bad
+
+
+def failure_lines(results):
+    """失败通知行：脱敏账号名 + 失败原因。"""
+    return ['{}  {}'.format(account_label(r), r.get('msg') or '失败')
+            for r in results if not r.get('ok')]
 
 
 def notify(title, content):
@@ -755,7 +903,7 @@ def main():
         try:
             results.append(run_account(token, i))
         except Exception as e:
-            results.append({'name': '账号{}'.format(i), 'ok': False,
+            results.append({'index': i, 'name': '账号{}'.format(i), 'ok': False,
                             'msg': '{}: {}'.format(type(e).__name__, e),
                             'days': None, 'round': None, 'points': None, 'balance': None})
             print_head(i, '账号{}'.format(i))
@@ -763,13 +911,20 @@ def main():
 
     ok, bad = print_summary(results, time.time() - started)
 
+    try:
+        remark_msg = sync_env_remarks(results)
+    except Exception as e:
+        remark_msg = '✗ 备注同步失败：{}'.format(type(e).__name__)
+    if remark_msg:
+        say(cut(remark_msg, WIDTH - 1))
+
     if bad:
-        lines = ['{}  {}'.format(r['name'], r['msg']) for r in bad]
+        lines = failure_lines(bad)
         notify('易行蜀道签到：{}个失败'.format(len(bad)),
                '成功 {} / 失败 {}\n\n{}'.format(len(ok), len(bad), '\n'.join(lines)))
     elif len(ok) > 1:
         notify('易行蜀道签到：全部成功',
-               '\n'.join('{}  连续 {} 天'.format(r['name'], r['days']) for r in ok))
+               '\n'.join('{}  连续 {} 天'.format(account_label(r), r['days']) for r in ok))
 
     return 0 if ok else 1
 
