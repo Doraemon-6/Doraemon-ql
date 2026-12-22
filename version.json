@@ -11,7 +11,7 @@
     "version": "1.0.2",
     "url": "https://raw.githubusercontent.com/Doraemon-6/doraemon-ql/main/mstgfqjd_qiandao.py",
     "updated": "2026-12-22",
-    "note": "新增 cron 定时注解（每日 08:17），同步入口与延迟默认值说明"
+    "note": "优化每日签到与蜜糖余额查询，设置每日 08:17 定时运行"
   },
   "zrt_hyzx_qiandao": {
     "name": "zrt_hyzx_qiandao",
