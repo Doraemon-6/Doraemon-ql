@@ -8,10 +8,10 @@
   },
   "mstgfqjd_qiandao": {
     "name": "mstgfqjd_qiandao",
-    "version": "1.0.1",
+    "version": "1.0.2",
     "url": "https://raw.githubusercontent.com/Doraemon-6/doraemon-ql/main/mstgfqjd_qiandao.py",
-    "updated": "2026-12-20",
-    "note": "修复一点bug"
+    "updated": "2026-12-22",
+    "note": "新增 cron 定时注解（每日 08:17），同步入口与延迟默认值说明"
   },
   "zrt_hyzx_qiandao": {
     "name": "zrt_hyzx_qiandao",
