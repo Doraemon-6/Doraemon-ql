@@ -53,7 +53,7 @@ import urllib.parse
 import urllib.request
 import uuid
 
-__version__ = '1.0.3'
+__version__ = '1.0.2'
 
 # 更新源：全仓固定，不由脚本自定义
 UPDATE_REPO = 'Doraemon-6/doraemon-ql'
