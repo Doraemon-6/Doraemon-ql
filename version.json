@@ -2,43 +2,43 @@
   "yixingshudao": {
     "name": "yixingshudao",
     "version": "1.0.4",
-    "url": "https:\/\/raw.githubusercontent.com\/Doraemon-6\/doraemon-ql\/main\/yixingshudao.py",
+    "url": "https://raw.githubusercontent.com/Doraemon-6/doraemon-ql/main/yixingshudao.py",
     "updated": "2026-12-22",
     "note": "优化每日签到与积分查询，新增账号备注自动同步和 token 过期提醒，设置每日 08:07 定时运行"
   },
   "mstgfqjd_qiandao": {
     "name": "mstgfqjd_qiandao",
     "version": "1.0.2",
-    "url": "https:\/\/raw.githubusercontent.com\/Doraemon-6\/doraemon-ql\/main\/mstgfqjd_qiandao.py",
+    "url": "https://raw.githubusercontent.com/Doraemon-6/doraemon-ql/main/mstgfqjd_qiandao.py",
     "updated": "2026-12-22",
     "note": "优化每日签到与蜜糖余额查询，设置每日 08:17 定时运行"
   },
   "zrt_hyzx_qiandao": {
     "name": "zrt_hyzx_qiandao",
     "version": "1.0.1",
-    "url": "https:\/\/raw.githubusercontent.com\/Doraemon-6\/doraemon-ql\/main\/zrt_hyzx_qiandao.py",
+    "url": "https://raw.githubusercontent.com/Doraemon-6/doraemon-ql/main/zrt_hyzx_qiandao.py",
     "updated": "2026-12-22",
     "note": "优化每日签到与积分查询，设置每日 08:12 定时运行"
   },
   "smhy_renwu": {
     "name": "smhy_renwu",
     "version": "1.0.1",
-    "url": "https:\/\/raw.githubusercontent.com\/Doraemon-6\/doraemon-ql\/main\/smhy_renwu.py",
+    "url": "https://raw.githubusercontent.com/Doraemon-6/doraemon-ql/main/smhy_renwu.py",
     "updated": "2026-12-22",
     "note": "优化发帖、评论、点赞、分享任务，设置每日 08:22 定时运行"
   },
   "dtb_renwu": {
     "name": "dtb_renwu",
     "version": "1.0.2",
-    "url": "https:\/\/raw.githubusercontent.com\/Doraemon-6\/doraemon-ql\/main\/dtb_renwu.py",
+    "url": "https://raw.githubusercontent.com/Doraemon-6/doraemon-ql/main/dtb_renwu.py",
     "updated": "2026-12-22",
     "note": "修复青龙单独部署时缺少依赖模块导致无法运行的问题"
   },
   "fxs_renwu": {
     "name": "fxs_renwu",
-    "version": "1.0.0",
-    "url": "https:\/\/raw.githubusercontent.com\/Doraemon-6\/doraemon-ql\/main\/fxs_renwu.py",
+    "version": "1.0.1",
+    "url": "https://raw.githubusercontent.com/Doraemon-6/doraemon-ql/main/fxs_renwu.py",
     "updated": "2026-12-23",
-    "note": "每日任务"
+    "note": "修复多账号登录校验失败的问题，更新检查失败时显示公众号和TG频道提示"
   }
 }
