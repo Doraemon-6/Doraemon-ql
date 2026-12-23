@@ -1,8 +1,8 @@
+# 公众号:哆啦a梦的藏宝箱
+# TG频道:https://t.me/TLtoulu
 # cron: 5 8 * * *
 """
 粉象生活每日任务（象币中心 + 粉象天天乐）
-
-自动抓tokenAPP版本:https://pan.xunlei.com/s/VP9WcRSHXxcY-yhYXsQ8_w2HA1?pwd=4t85
 
 接口  ：POST https://api.fenxianglife.com/njia/rewardPoints/V2/scoreIndex
         GET  https://api.fenxianglife.com/njia/rewardPoints/scoreTask?version=7.2.6&platform=android
@@ -43,7 +43,6 @@ python3 fxs_renwu.py --update --force
 
 青龙用法：按青龙面板规范，定时任务命令只填 `task fxs_renwu.py`（不附加任何执行/提现参数）；凭据与开关全部放在面板「环境变量」：新增一个 FXS_CONFIG，值粘贴 Hook「环境变量模式」整段文本（FXS_TOKEN=... 等，多账号可用 @/# 或空行/--- 分隔）；或分别配置 FXS_TOKEN / FXS_H5_TOKEN / FXS_UID / FXS_DID；或把 Hook 输出的凭据文件放到脚本同目录 fx_token.json（也可用 FXS_CONFIG_FILE 指定路径）。每次运行都会执行签到/任务/领奖；需要跳过自动提现时设置环境变量 FXS_NO_WITHDRAW=1。
 
-
 """
 
 import hashlib
@@ -65,7 +64,7 @@ from urllib import request as urlrequest
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlencode
 
-__version__ = '1.0.0'
+__version__ = '1.0.1'
 
 APP_NAME = '粉象生活'
 REMARK_PROJECT = APP_NAME
@@ -92,6 +91,10 @@ VERSION_URL = RAW_BASE + 'version.json'
 UPDATE_MIRROR_URL = 'https://cdn.jsdelivr.net/gh/{}/@{}/version.json'.format(UPDATE_REPO, UPDATE_BRANCH)
 UPDATE_VERSION_URLS = (VERSION_URL, UPDATE_MIRROR_URL)
 UPDATE_CHECK_TIMEOUT = 5
+BRAND_HINT_LINES = (
+    '公众号:哆啦a梦的藏宝箱',
+    'TG频道:https://t.me/TLtoulu',
+)
 NOTICE_URL = RAW_BASE + 'notice.json'
 NOTICE_FLAG = os.path.join(os.path.dirname(os.path.abspath(__file__)), '.notice_version')
 
@@ -304,7 +307,7 @@ def _split_multi(value):
     s = _strip_outer_quotes(value)
     if not s:
         return []
-    parts = re.split(r'[@#\r\n]+', s)
+    parts = re.split(r'[@#&\r\n]+', s)
     out = []
     seen = set()
     for part in parts:
@@ -470,6 +473,10 @@ def _parse_env_config(raw):
         return []
     if s.lstrip().startswith(('{', '[')):
         raise ValueError('FXS_CONFIG 环境变量只接受 KEY=VALUE 文本，不支持 JSON；JSON 请使用凭据文件（FXS_CONFIG_FILE / fx_token.json）')
+    # 青龙面板会把同名环境变量用 & 拼成一个值：多行块以「&FXS_TOKEN=」分隔，
+    # 单行 query 块以「&token=」分隔；这里先还原成独立块，再交给原有解析。
+    s = re.sub(r'&(?=(?:export\s+)?FXS_TOKEN\s*=)', '\n\n', s, flags=re.I)
+    s = re.sub(r'&(?=(?:export\s+)?token\s*=)', '\n\n', s, flags=re.I)
     chunks = [c.strip() for c in re.split(r'(?m)^\s*---\s*$|\n\s*\n', s) if c.strip()]
     accounts = []
     for chunk in chunks:
@@ -956,6 +963,8 @@ def check_update(write=False, force=False, quiet=False):
     except Exception as e:
         if quiet:
             say(cut('当前版本 v%s（暂无法检查更新）' % __version__, WIDTH - 1))
+            for line in BRAND_HINT_LINES:
+                say(cut(line, WIDTH - 1))
         else:
             say(cut('%s 更新检查失败：%s' % (BAD, e), WIDTH - 1))
         return 2
