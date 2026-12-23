@@ -8,10 +8,10 @@
   },
   "mstgfqjd_qiandao": {
     "name": "mstgfqjd_qiandao",
-    "version": "1.0.2",
+    "version": "1.0.3",
     "url": "https://raw.githubusercontent.com/Doraemon-6/doraemon-ql/main/mstgfqjd_qiandao.py",
-    "updated": "2026-12-22",
-    "note": "优化每日签到与蜜糖余额查询，设置每日 08:17 定时运行"
+    "updated": "2026-12-23",
+    "note": "修复多账号登录校验失败的问题"
   },
   "zrt_hyzx_qiandao": {
     "name": "zrt_hyzx_qiandao",
