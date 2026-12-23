@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+# 公众号:哆啦a梦的藏宝箱
+# TG频道:https://t.me/TLtoulu
 # cron: 12 8 * * *
 """
 自然堂会员中心每日签到
@@ -48,7 +50,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
-__version__ = '1.0.1'
+__version__ = '1.0.2'
 
 # 更新源：全仓固定，不由脚本自定义
 UPDATE_REPO = 'Doraemon-6/doraemon-ql'
@@ -258,7 +260,7 @@ def parse_tokens():
     if not raw:
         return []
     out, seen = [], set()
-    for part in raw.replace('#', '@').split('@'):
+    for part in re.split(r'[@#&]', raw):
         t = part.strip().strip('"').strip("'")
         if not t or t in seen:
             continue
