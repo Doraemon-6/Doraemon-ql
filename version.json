@@ -22,10 +22,10 @@
   },
   "smhy_renwu": {
     "name": "smhy_renwu",
-    "version": "1.0.1",
+    "version": "1.0.2",
     "url": "https://raw.githubusercontent.com/Doraemon-6/doraemon-ql/main/smhy_renwu.py",
-    "updated": "2026-12-22",
-    "note": "优化发帖、评论、点赞、分享任务，设置每日 08:22 定时运行"
+    "updated": "2026-12-23",
+    "note": "修复多账号登录校验失败的问题"
   },
   "dtb_renwu": {
     "name": "dtb_renwu",
