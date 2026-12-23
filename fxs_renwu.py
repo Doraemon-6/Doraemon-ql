@@ -2,7 +2,7 @@
 """
 粉象生活每日任务（象币中心 + 粉象天天乐）
 
-自动抓tokenAPP版本:https://pan.xunlei.com/s/VP9TeOoFAuyU0Hy4pVyOJ90KA1?pwd=eqv9
+自动抓tokenAPP版本:https://pan.xunlei.com/s/VP9WcRSHXxcY-yhYXsQ8_w2HA1?pwd=4t85
 
 接口  ：POST https://api.fenxianglife.com/njia/rewardPoints/V2/scoreIndex
         GET  https://api.fenxianglife.com/njia/rewardPoints/scoreTask?version=7.2.6&platform=android
