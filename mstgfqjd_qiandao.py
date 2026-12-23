@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+# 公众号:哆啦a梦的藏宝箱
+# TG频道:https://t.me/TLtoulu
 # cron: 17 8 * * *
 """
 MISTINE蜜丝婷官方旗舰店签到
@@ -44,7 +46,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-__version__ = '1.0.2'
+__version__ = '1.0.3'
 
 # 更新源：全仓固定，不由脚本自定义
 UPDATE_REPO = 'Doraemon-6/doraemon-ql'
@@ -227,7 +229,7 @@ def parse_tokens():
     if not raw:
         return []
     out, seen = [], set()
-    for part in raw.replace('#', '@').split('@'):
+    for part in re.split(r'[@#&]', raw):
         t = part.strip().strip('"').strip("'")
         if not t or t in seen:
             continue
