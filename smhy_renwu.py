@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+# 公众号:哆啦a梦的藏宝箱
+# TG频道:https://t.me/TLtoulu
 # cron: 22 8 * * *
 """
 森马会员社区每日任务
@@ -73,7 +75,7 @@ import urllib.request
 import uuid
 from datetime import datetime, timedelta, timezone
 
-__version__ = '1.0.1'
+__version__ = '1.0.2'
 
 # 更新源：全仓固定，不由脚本自定义
 UPDATE_REPO = 'Doraemon-6/doraemon-ql'
@@ -283,7 +285,7 @@ def split_values(raw):
     if not raw:
         return []
     out, seen = [], set()
-    for part in re.split(r'[@#]', raw):
+    for part in re.split(r'[@#&]', raw):
         value = part.strip().strip('"').strip("'")
         if value and value not in seen:
             seen.add(value)
