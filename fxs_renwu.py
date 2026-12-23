@@ -34,10 +34,6 @@ FXS_SIGN_API_BASE 可选。签名接口根地址，默认 https://api.tfapi.cn
 FXS_SIGN_API_KEY  可选。签名接口 Bearer API Key；仅当 Worker 设了 REQUIRE_AUTH 强制鉴权时必填
 FXS_SIGN_TIMEOUT  可选。单次签名接口请求超时（秒），默认 10
 
-脚本不再在本地计算或内置请求签名。每次请求先 POST {FXS_SIGN_API_BASE}/v1/algorithms/<算法名>：
-  原生接口 -> fxs_native_sign；H5 接口 -> fxs_h5_sign
-  请求体 {"params": {...}, "headers": {...}}，读取 result.sign
-签名请求会携带参与签名的 token，请只使用自己部署或可信的 HTTPS 签名接口。
 
 自动更新
 --------
@@ -47,7 +43,7 @@ python3 fxs_renwu.py --update --force
 
 青龙用法：按青龙面板规范，定时任务命令只填 `task fxs_renwu.py`（不附加任何执行/提现参数）；凭据与开关全部放在面板「环境变量」：新增一个 FXS_CONFIG，值粘贴 Hook「环境变量模式」整段文本（FXS_TOKEN=... 等，多账号可用 @/# 或空行/--- 分隔）；或分别配置 FXS_TOKEN / FXS_H5_TOKEN / FXS_UID / FXS_DID；或把 Hook 输出的凭据文件放到脚本同目录 fx_token.json（也可用 FXS_CONFIG_FILE 指定路径）。每次运行都会执行签到/任务/领奖；需要跳过自动提现时设置环境变量 FXS_NO_WITHDRAW=1。
 
-备注同步：在青龙面板内运行时，脚本取到脱敏账号名（手机号 123****1234、昵称 哆***梦）后直接更新本地 SQLite 数据库 Envs 表：把本次使用的凭据环境变量（FXS_CONFIG，或拆分模式下的 FXS_TOKEN / FXS_H5_TOKEN / FXS_UID / FXS_DID / FXS_FINGER）的 remarks 字段改为「粉象生活：账号名」，多账号用「、」连接（如 粉象生活：123****1234、哆***梦）；只改备注列，不调用任何外部接口。本地运行时找不到数据库文件则静默跳过；失败只提示、不改变退出码。
+
 """
 
 import hashlib
