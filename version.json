@@ -15,10 +15,10 @@
   },
   "zrt_hyzx_qiandao": {
     "name": "zrt_hyzx_qiandao",
-    "version": "1.0.1",
+    "version": "1.0.2",
     "url": "https://raw.githubusercontent.com/Doraemon-6/doraemon-ql/main/zrt_hyzx_qiandao.py",
-    "updated": "2026-12-22",
-    "note": "优化每日签到与积分查询，设置每日 08:12 定时运行"
+    "updated": "2026-12-23",
+    "note": "修复多账号登录校验失败的问题"
   },
   "smhy_renwu": {
     "name": "smhy_renwu",
