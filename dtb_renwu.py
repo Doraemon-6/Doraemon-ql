@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+# 公众号:哆啦a梦的藏宝箱
+# TG频道:https://t.me/TLtoulu
 # cron: 27 8 * * *
 """
 点团帮任务
@@ -53,7 +55,7 @@ import urllib.parse
 import urllib.request
 import uuid
 
-__version__ = '1.0.2'
+__version__ = '1.0.3'
 
 # 更新源：全仓固定，不由脚本自定义
 UPDATE_REPO = 'Doraemon-6/doraemon-ql'
@@ -1058,7 +1060,7 @@ def parse_tokens(args):
     """读取令牌列表，支持 @ 与 # 分割；未配置时回退 --state 文件中的 token。"""
     raw = args.token or os.environ.get('DTB_TOKEN') or os.environ.get('DTB_TOKENS') or ''
     out, seen = [], set()
-    for part in raw.replace('#', '@').split('@'):
+    for part in re.split(r'[@#&]', raw):
         token = part.strip().strip('"').strip("'")
         if token and token not in seen:
             seen.add(token)
