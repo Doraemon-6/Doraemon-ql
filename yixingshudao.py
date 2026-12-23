@@ -1,4 +1,6 @@
 # -*- coding: utf-8 -*-
+# 公众号:哆啦a梦的藏宝箱
+# TG频道:https://t.me/TLtoulu
 # cron: 7 8 * * *
 """
 易行蜀道签到
@@ -45,7 +47,7 @@ import subprocess
 import urllib.error
 import urllib.request
 
-__version__ = '1.0.4'
+__version__ = '1.0.5'
 
 API_BASE = os.getenv('SDJ_API_BASE', 'https://sdjtsjf.shudaodsj.com/api').rstrip('/')
 APPID = os.getenv('SDJ_APPID', 'wxae3aa873b2dfd3b9')
@@ -465,7 +467,7 @@ def parse_tokens():
     if not raw:
         return []
     out, seen = [], set()
-    for part in raw.replace('#', '@').split('@'):
+    for part in re.split(r'[@#&]', raw):
         t = part.strip().strip('"').strip("'")
         if not t or t in seen:
             continue
