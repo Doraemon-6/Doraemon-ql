@@ -81,7 +81,7 @@ def friendly_error(e):
         return text
     return '操作失败'
 
-__version__ = '1.0.2'
+__version__ = '1.0.3'
 
 APP_NAME = '粉象生活'
 REMARK_PROJECT = APP_NAME
@@ -1486,6 +1486,41 @@ def do_coin_sign(acc, actions, reporter=None):
     return True
 
 
+def _do_watch_video(acc, task, name, actions, reporter=None):
+    """观看福利视频：按服务端剩余次数重复上报，直到 taskStatus 完成或不再给分（最多 10 次）。
+
+    H5 端该任务标记「每日最多看三个视频」：每次上报成功 +20 象币且 taskStatus 仍为 0 就继续，
+    变成 1（当日次数已满）或服务端不再加象币（scoreNum<=0）就停；每轮重新查询服务端状态。
+    """
+    code = 'watch_video'
+    done = 0
+    reason = ''
+    for _ in range(10):
+        if reporter is not None:
+            reporter.progress('象币任务「%s」' % name)
+        ok, data, err = _notify_coin_event(acc, name, code)
+        if not ok:
+            reason = err
+            break
+        score_num = _int_or(((data or {}).get('data') or {}).get('scoreNum'), 0)
+        if score_num <= 0:
+            reason = '服务端未再增加象币'
+            break
+        done += 1
+        _action(actions, name, True, '成功 +%d 象币' % score_num)
+        time.sleep(1.0)
+        ok2, state2, _err2 = fetch_score(acc)
+        if not ok2:
+            break
+        cur = next((x for x in (state2.get('tasks') or [])
+                    if str(x.get('taskCode') or '') == code), None)
+        if cur is None or _int_or(cur.get('taskStatus'), 0) != 0:
+            break
+    if done == 0:
+        _action(actions, name, False, reason or '失败')
+    return done
+
+
 def do_coin_tasks(acc, state, actions, reporter=None):
     for t in state.get('tasks') or []:
         if not _coin_task_auto(t):
@@ -1499,6 +1534,8 @@ def do_coin_tasks(acc, state, actions, reporter=None):
         if str(tid) == '63':
             ok, _data, reason = api_call(acc, '象币任务「%s」' % name, 'POST', API_BASE, 'game/task/special/finish', {}, h5_signed=True)
             _action(actions, name, ok, '成功' if ok else reason)
+        elif code == 'watch_video':
+            _do_watch_video(acc, t, name, actions, reporter)
         elif code in COIN_EVENT_CODES:
             ok, _data, reason = _notify_coin_event(acc, name, code)
             _action(actions, name, ok, _event_success_detail(_data) if ok else reason)
