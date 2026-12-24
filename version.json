@@ -36,9 +36,9 @@
   },
   "fxs_renwu": {
     "name": "fxs_renwu",
-    "version": "1.0.2",
+    "version": "1.0.3",
     "url": "https://raw.githubusercontent.com/Doraemon-6/doraemon-ql/main/fxs_renwu.py",
     "updated": "2026-12-24",
-    "note": "日志改为标题式分段并实时输出，优化多账号备注与更新检查"
+    "note": "任务按服务端剩余次数执行，看视频等可重复任务不再只做一次；日志改为标题式分段并实时输出"
   }
 }
