@@ -72,7 +72,7 @@ def friendly_error(e):
         return text
     return '操作失败'
 
-__version__ = '1.0.4'
+__version__ = '1.0.5'
 
 # 更新源：全仓固定，不由脚本自定义
 UPDATE_REPO = 'Doraemon-6/doraemon-ql'
@@ -829,8 +829,8 @@ class Runner:
 
         allow_partner = not self.args.skip_partner
 
-        # 1) 激励视频
-        for _ in range(10):
+        # 1) 激励视频：次数由服务端 completeNumLimit 决定，range 只是安全上限
+        for _ in range(100):
             center = self.vip_center()
             video = self.find_task(center, 'VIDEO')
             if not video:
@@ -869,8 +869,8 @@ class Runner:
                 except Exception as e:
                     errors.append('{} 美团红包领奖失败：{}'.format(self.account or '(1)', self.sanitize(e)))
 
-        # 3) 已解锁自动积分任务奖励
-        for _ in range(10):
+        # 3) 已解锁自动积分任务奖励：按服务端状态循环领取，range 只是安全上限
+        for _ in range(100):
             center = self.vip_center()
             claimable = [t for t in center.get('dailyTaskList', []) + center.get('gearTaskList', [])
                          if t.get('taskType') in POINTS_AUTO and t.get('status') == 2]
