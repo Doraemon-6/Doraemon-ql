@@ -7,7 +7,7 @@
 点团帮任务
 
 接口  ：https://gateway.shangbangshichiguan.com/
-说明  ：默认检查/绑定邀请码并查看状态；--execute 执行可自动福利任务、积分任务与签到，重复执行安全。
+说明  ：运行即执行已确认可自动的邀请码绑定、福利任务、积分任务与签到红包，重复执行安全。
 入口  ：微信小程序「点团帮丨外卖霸王餐0元优惠红包」→ 推广/新人福利/会员任务中心
 依赖  ：cryptography（缺失时自动安装）
 
@@ -55,7 +55,24 @@ import urllib.parse
 import urllib.request
 import uuid
 
-__version__ = '1.0.3'
+
+def friendly_error(e):
+    """把异常翻成用户看得懂的中文；日志不出现异常类名、SSL、urlopen 等英文技术文本。"""
+    if isinstance(e, urllib.error.HTTPError):
+        return '网络请求失败（HTTP {}）'.format(e.code)
+    text = str(e or '').strip()
+    low = text.lower()
+    if isinstance(e, TimeoutError) or 'timed out' in low or 'timeout' in low:
+        return '网络超时'
+    if 'ssl' in low or 'certificate' in low:
+        return '网络连接异常'
+    if isinstance(e, (urllib.error.URLError, ConnectionError)):
+        return '网络连接失败'
+    if text and re.search(r'[\u4e00-\u9fff]', text):
+        return text
+    return '操作失败'
+
+__version__ = '1.0.4'
 
 # 更新源：全仓固定，不由脚本自定义
 UPDATE_REPO = 'Doraemon-6/doraemon-ql'
@@ -186,8 +203,9 @@ def pad(text, width):
     return fit(text, width)
 
 
-def rule():
-    say(paint('─' * max(12, min(WIDTH - 1, 24)), '2'))
+def section(title):
+    """分段标题：▸ 标题（取代横线分隔，手机与电脑显示一致）。"""
+    say(paint('▸ ' + str(title), '1'))
 
 
 def mask_account(value):
@@ -273,19 +291,32 @@ def _cache_bust(url):
     return '{}{}t={}'.format(url, sep, int(time.time() * 1000))
 
 
-def fetch_text_url(url):
+META_FETCH_ATTEMPTS = 2  # version.json / notice.json 这类元数据：重试次数
+META_FETCH_TIMEOUT = 3   # 元数据单次超时（秒）；脚本本体下载仍走默认 TIMEOUT
+META_FETCH_BUDGET = 5    # 元数据单次抓取的总墙钟预算（秒），各阶段超时不叠加
+
+
+def fetch_text_url(url, attempts=15, timeout=TIMEOUT, budget=None):
     """轻量文本请求；Range 断点续传，避免半包。"""
     request_url = _cache_bust(url)
     base_headers = {'User-Agent': 'Mozilla/5.0', 'Cache-Control': 'no-cache', 'Accept-Encoding': 'identity'}
     parts, received, expected, last_error = [], 0, None, None
-    for attempt in range(15):
+    deadline = None if budget is None else time.monotonic() + budget
+    for attempt in range(attempts):
+        if deadline is not None:
+            remain = deadline - time.monotonic()
+            if remain <= 0.2:
+                break
+            attempt_timeout = min(timeout, remain)
+        else:
+            attempt_timeout = timeout
         before = received
         headers = dict(base_headers)
         if received:
             headers['Range'] = 'bytes={}-'.format(received)
         req = urllib.request.Request(request_url, headers=headers)
         try:
-            with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+            with urllib.request.urlopen(req, timeout=attempt_timeout) as resp:
                 status = resp.getcode()
                 skip = 0
                 if status == 200:
@@ -325,7 +356,9 @@ def fetch_text_url(url):
             last_error = e
         except Exception as e:
             last_error = e
-        if attempt < 14:
+            if received == 0 and isinstance(e, (urllib.error.URLError, TimeoutError, ConnectionError)):
+                break
+        if attempt < attempts - 1:
             time.sleep(0.2 if received > before else min(2, attempt + 1) * 0.5)
     raise last_error or IOError('下载失败')
 
@@ -333,7 +366,7 @@ def fetch_text_url(url):
 def check_update(write=True, force=False):
     say(fit('检查更新：{}'.format(REPO_WEB_URL), WIDTH - 1))
     try:
-        remote_registry = json.loads(fetch_text_url(VERSION_URL))
+        remote_registry = json.loads(fetch_text_url(VERSION_URL, attempts=META_FETCH_ATTEMPTS, timeout=META_FETCH_TIMEOUT, budget=META_FETCH_BUDGET))
         if not isinstance(remote_registry, dict):
             raise ValueError('version.json 不是对象')
         node = remote_registry.get(SCRIPT_NAME)
@@ -343,7 +376,7 @@ def check_update(write=True, force=False):
         remote_url = node.get('url', '')
         remote_tuple, local_tuple = parse_version(remote_version), parse_version(__version__)
     except Exception as e:
-        say('✗ 更新源不可用：{}'.format(cut(str(e), WIDTH - 1)))
+        say('✗ 更新源不可用：{}'.format(cut(friendly_error(e), WIDTH - 1)))
         return 2
 
     if remote_tuple <= local_tuple and not force:
@@ -365,7 +398,7 @@ def check_update(write=True, force=False):
         try:
             remote_script = fetch_text_url(remote_url)
         except Exception as e:
-            say('✗ 更新源不可用：下载失败 {}'.format(cut(str(e), WIDTH - 1)))
+            say('✗ 更新源不可用：下载失败 {}'.format(cut(friendly_error(e), WIDTH - 1)))
             return 2
         downloaded_version = extract_version(remote_script)
         if downloaded_version == remote_version:
@@ -398,7 +431,7 @@ def check_update(write=True, force=False):
                 shutil.copy2(bak_path, SCRIPT_PATH)
             except OSError:
                 pass
-        say('✗ 写入更新失败：{}，已保留原文件'.format(cut(str(e), WIDTH - 1)))
+        say('✗ 写入更新失败：{}，已保留原文件'.format(cut(friendly_error(e), WIDTH - 1)))
         return 1
 
 
@@ -414,7 +447,7 @@ def render_notice_line(line):
 
 def show_notice():
     try:
-        obj = json.loads(fetch_text_url(NOTICE_URL))
+        obj = json.loads(fetch_text_url(NOTICE_URL, attempts=META_FETCH_ATTEMPTS, timeout=META_FETCH_TIMEOUT, budget=META_FETCH_BUDGET))
         if not isinstance(obj, dict):
             return False
         content, version = obj.get('content'), obj.get('version')
@@ -430,9 +463,7 @@ def show_notice():
     except Exception:
         return False
 
-    rule()
-    say('公告')
-    rule()
+    section('公告')
     last_blank = False
     for raw in content.splitlines():
         line = render_notice_line(raw)
@@ -920,6 +951,7 @@ class Runner:
     def run_account(self, execute):
         errors = []
         before_info = self.load_profile()
+        say(paint('▸ {} {}'.format(self.label, self.account or '(1)'), '1'))
         before_card = self.vip_card()
         before_balance = self._num(before_info.get('balance'))
         before_invite = self._num(before_info.get('inviteBalance'))
@@ -1022,8 +1054,7 @@ class Runner:
 
 
 def print_summary(results, elapsed):
-    rule()
-    say('执行汇总（用时 {:.1f} 秒）'.format(elapsed))
+    section('执行汇总（用时 {:.1f} 秒）'.format(elapsed))
     good = sum(1 for r in results if r.get('ok'))
     bad = len(results) - good
     if WIDTH >= 60:
@@ -1089,8 +1120,6 @@ def main():
     ap.add_argument('--state', default=DEFAULT_STATE, help='保存 token/sign 的本地 JSON')
     ap.add_argument('--token', default=None, help='直接指定 token（也可用 DTB_TOKEN 环境变量，多账号用 @ 或 # 分割）')
     ap.add_argument('--rehandshake', action='store_true', help='强制重新握手')
-    ap.add_argument('--execute', action='store_true', help='真实执行：邀请码 + 福利 22/23/24 + 积分 VIDEO/MT_CPS/GEAR_TASK_1 + 签到')
-    ap.add_argument('--json', action='store_true', help='只输出 JSON 状态（不打印普通日志）')
     ap.add_argument('--invite-code', default=DEFAULT_INVITE_CODE, help='默认邀请码（默认 {}）'.format(DEFAULT_INVITE_CODE))
     ap.add_argument('--no-invite', action='store_true', help='关闭默认邀请码绑定')
     ap.add_argument('--skip-partner', action='store_true', help='跳过美团领券(MT_CPS)')
@@ -1109,43 +1138,26 @@ def main():
         say('✗ 未配置环境变量 DTB_TOKEN 或状态文件 token')
         return 1
 
-    if args.json and not args.execute:
-        output = []
-        for idx, token in enumerate(tokens, start=1):
-            try:
-                runner = Runner(args, token, state_path_for(args, token, idx, len(tokens)), idx)
-                output.append({
-                    'invite': runner.ensure_invite()[0],
-                    'welfare': runner.welfare_detail(),
-                    'vipCenter': runner.vip_center(),
-                    'vipCard': runner.vip_card(),
-                    'signCalendar': runner.sign_calendar(),
-                })
-            except Exception as e:
-                output.append({'error': str(e)})
-        print(json.dumps(output[0] if len(output) == 1 else output, ensure_ascii=False, indent=2))
-        return 0 if all('error' not in x for x in output) else 1
-
     if not args.no_update and str(os.getenv('DTB_SKIP_UPDATE', '')).strip() != '1':
         check_update(write=True)
-    if not args.no_notice and show_notice():
-        rule()
+    if not args.no_notice:
+        show_notice()
 
     started = time.time()
-    say('点团帮任务 v{}'.format(__version__))
+    say(paint('▸ 点团帮任务 v{}'.format(__version__), '1'))
     results = []
     for idx, token in enumerate(tokens, start=1):
         polite_sleep()
         try:
             runner = Runner(args, token, state_path_for(args, token, idx, len(tokens)), idx)
-            results.append(runner.run_account(args.execute))
+            results.append(runner.run_account(True))
         except KeyboardInterrupt:
             raise
         except Exception as e:
             results.append({
                 'ok': False, 'label': '账号{}'.format(idx), 'account': '(1)',
                 'before_points': 0, 'after_points': 0, 'before_growth': 0, 'after_growth': 0,
-                'errors': ['账号{} 执行失败：{}'.format(idx, str(e).replace('\r', ' ').replace('\n', ' '))],
+                'errors': ['账号{} 执行失败：{}'.format(idx, friendly_error(e).replace('\r', ' ').replace('\n', ' '))],
             })
         if idx < len(tokens):
             polite_sleep()
