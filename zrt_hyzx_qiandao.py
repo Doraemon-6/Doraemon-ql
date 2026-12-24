@@ -50,7 +50,24 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
-__version__ = '1.0.2'
+
+def friendly_error(e):
+    """把异常翻成用户看得懂的中文；日志不出现异常类名、SSL、urlopen 等英文技术文本。"""
+    if isinstance(e, urllib.error.HTTPError):
+        return '网络请求失败（HTTP {}）'.format(e.code)
+    text = str(e or '').strip()
+    low = text.lower()
+    if isinstance(e, TimeoutError) or 'timed out' in low or 'timeout' in low:
+        return '网络超时'
+    if 'ssl' in low or 'certificate' in low:
+        return '网络连接异常'
+    if isinstance(e, (urllib.error.URLError, ConnectionError)):
+        return '网络连接失败'
+    if text and re.search(r'[\u4e00-\u9fff]', text):
+        return text
+    return '操作失败'
+
+__version__ = '1.0.3'
 
 # 更新源：全仓固定，不由脚本自定义
 UPDATE_REPO = 'Doraemon-6/doraemon-ql'
@@ -184,9 +201,9 @@ def fit(text, width):
     return cut(text, width)
 
 
-def rule():
-    """短分隔线：不超过当前宽度减一，上限 24，窄屏自动缩短。"""
-    say(paint('-' * max(12, min(WIDTH - 1, 24)), '2'))
+def section(title):
+    """分段标题：▸ 标题（取代横线分隔，手机与电脑显示一致）。"""
+    say(paint('▸ ' + cut(str(title), WIDTH - 4), '1'))
 
 
 def account_label(index):
@@ -317,7 +334,7 @@ def http_json(method, path, headers, body=None):
             parsed = None
         return status, parsed, text
     except Exception as e:
-        return 0, None, '{}: {}'.format(type(e).__name__, e)
+        return 0, None, friendly_error(e)
     text = raw.decode('utf-8', 'replace')
     try:
         parsed = json.loads(text)
@@ -367,7 +384,7 @@ def _pip_install(name):
             say('✗ 未找到 pip，请手动安装依赖：{}'.format(name))
             return False
         except Exception as e:
-            say('✗ 安装依赖 {} 失败：{}'.format(name, e))
+            say('✗ 安装依赖 {} 失败：{}'.format(name, friendly_error(e)))
             return False
     return False
 
@@ -397,12 +414,12 @@ def notify(title, content):
     except ImportError:
         return
     except Exception as e:
-        say('通知未发送：{}'.format(e))
+        say('通知未发送：{}'.format(friendly_error(e)))
         return
     try:
         send(title, content)
     except Exception as e:
-        say('通知未发送：{}'.format(e))
+        say('通知未发送：{}'.format(friendly_error(e)))
 
 
 # ---------------------------------------------------------------------------
@@ -429,7 +446,12 @@ def _cache_bust(url):
     return '{}{}t={}'.format(url, sep, int(time.time() * 1000))
 
 
-def fetch_text_url(url):
+META_FETCH_ATTEMPTS = 2  # version.json / notice.json 这类元数据：重试次数
+META_FETCH_TIMEOUT = 3   # 元数据单次超时（秒）；脚本本体下载仍走默认 TIMEOUT
+META_FETCH_BUDGET = 5    # 元数据单次抓取的总墙钟预算（秒），各阶段超时不叠加
+
+
+def fetch_text_url(url, attempts=15, timeout=TIMEOUT, budget=None):
     """自更新/公告用的轻量文本请求；校验长度并用 Range 断点续传，避免半包。"""
     request_url = _cache_bust(url)
     base_headers = {
@@ -441,14 +463,22 @@ def fetch_text_url(url):
     received = 0
     expected = None
     last_error = None
-    for attempt in range(15):
+    deadline = None if budget is None else time.monotonic() + budget
+    for attempt in range(attempts):
+        if deadline is not None:
+            remain = deadline - time.monotonic()
+            if remain <= 0.2:
+                break
+            attempt_timeout = min(timeout, remain)
+        else:
+            attempt_timeout = timeout
         before = received
         headers = dict(base_headers)
         if received:
             headers['Range'] = 'bytes={}-'.format(received)
         req = urllib.request.Request(request_url, headers=headers)
         try:
-            with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+            with urllib.request.urlopen(req, timeout=attempt_timeout) as resp:
                 status = resp.getcode()
                 skip = 0
                 if status == 200:
@@ -491,7 +521,9 @@ def fetch_text_url(url):
             last_error = e
         except Exception as e:
             last_error = e
-        if attempt < 14:
+            if received == 0 and isinstance(e, (urllib.error.URLError, TimeoutError, ConnectionError)):
+                break
+        if attempt < attempts - 1:
             time.sleep(0.2 if received > before else min(2, attempt + 1) * 0.5)
     raise last_error or IOError('下载失败')
 
@@ -502,7 +534,7 @@ def check_update(write=True, force=False):
     say(fit(display, WIDTH - 1))
 
     try:
-        remote_registry = json.loads(fetch_text_url(VERSION_URL))
+        remote_registry = json.loads(fetch_text_url(VERSION_URL, attempts=META_FETCH_ATTEMPTS, timeout=META_FETCH_TIMEOUT, budget=META_FETCH_BUDGET))
         if not isinstance(remote_registry, dict):
             raise ValueError('version.json 不是对象')
         node = remote_registry.get(SCRIPT_NAME)
@@ -513,7 +545,7 @@ def check_update(write=True, force=False):
         remote_tuple = parse_version(remote_version)
         local_tuple = parse_version(__version__)
     except Exception as e:
-        say('✗ 更新源不可用：{}'.format(cut(str(e), WIDTH - 1)))
+        say('✗ 更新源不可用：{}'.format(cut(friendly_error(e), WIDTH - 1)))
         return 2
 
     if remote_tuple <= local_tuple and not force:
@@ -538,7 +570,7 @@ def check_update(write=True, force=False):
         try:
             remote_script = fetch_text_url(remote_url)
         except Exception as e:
-            say('✗ 更新源不可用：下载失败 {}'.format(cut(str(e), WIDTH - 1)))
+            say('✗ 更新源不可用：下载失败 {}'.format(cut(friendly_error(e), WIDTH - 1)))
             return 2
         downloaded_version = extract_version(remote_script)
         if downloaded_version == remote_version:
@@ -574,7 +606,7 @@ def check_update(write=True, force=False):
                 shutil.copy2(bak_path, SCRIPT_PATH)
             except OSError:
                 pass
-        say('✗ 写入更新失败：{}，已保留原文件'.format(cut(str(e), WIDTH - 1)))
+        say('✗ 写入更新失败：{}，已保留原文件'.format(cut(friendly_error(e), WIDTH - 1)))
         return 1
 
 
@@ -593,7 +625,7 @@ def render_notice_line(line):
 def show_notice():
     """公告：失败/异常/空内容静默跳过；同版本不重复展示。"""
     try:
-        obj = json.loads(fetch_text_url(NOTICE_URL))
+        obj = json.loads(fetch_text_url(NOTICE_URL, attempts=META_FETCH_ATTEMPTS, timeout=META_FETCH_TIMEOUT, budget=META_FETCH_BUDGET))
         if not isinstance(obj, dict):
             return
         content = obj.get('content')
@@ -610,9 +642,7 @@ def show_notice():
     except Exception:
         return
 
-    rule()
-    say('公告')
-    rule()
+    section('公告')
     last_blank = False
     for raw in content.splitlines():
         line = render_notice_line(raw)
@@ -858,7 +888,7 @@ def account_display(r):
     return r.get('name') or account_label(r.get('index', 0))
 
 
-def run_account(token, index):
+def _run_account(token, index, ctx=None):
     """单账号签到：会员信息 -> 定位活动 -> 查活动/记录 -> 未签才写 -> 复查；返回统一字典。"""
     started = time.time()
     if not TOKEN_RE.match(token or ''):
@@ -870,6 +900,8 @@ def run_account(token, index):
     try:
         member = fetch_member(token)
         name = member_display_name(member)
+        if ctx is not None:
+            _live_header(name, index, ctx)
         points = _int_or_none(member.get('availablePoints'))
         level = str(member.get('currentCrmGradeName') or member.get('customerMemberLevelName') or '')
         shop_id = str(member.get('joinShopId') or '').strip()
@@ -879,7 +911,7 @@ def run_account(token, index):
             try:
                 activity_id = discover_activity_id(token, shop_id)
             except Exception as e:
-                say('… 活动 ID 自动发现失败：{}'.format(cut(sanitize(str(e), token), 80)))
+                say('… 活动 ID 自动发现失败：{}'.format(cut(sanitize(friendly_error(e), token), 80)))
                 activity_id = ''
         if not activity_id:
             activity_id = DEFAULT_ACTIVITY_ID
@@ -911,7 +943,7 @@ def run_account(token, index):
             else:
                 after_error = '复查未在签到记录中找到今日记录'
         except Exception as e:
-            after_error = '复查签到记录失败：{}'.format(cut(sanitize(str(e), token), 80))
+            after_error = '复查签到记录失败：{}'.format(cut(sanitize(friendly_error(e), token), 80))
         try:
             polite_sleep('请求间隔', 1, 3)
             fresh = fetch_member(token)
@@ -929,9 +961,35 @@ def run_account(token, index):
 
         return _result(index, True, '签到成功', signed=True, continues=continues, reward=_reward_text(reward), elapsed=time.time() - started, after_error=after_error, name=name, points=points, level=level)
     except ApiError as e:
-        return _result(index, False, '失败', reason=sanitize(str(e), token), elapsed=time.time() - started, name=name, points=points, level=level)
+        return _result(index, False, '失败', reason=sanitize(friendly_error(e), token), elapsed=time.time() - started, name=name, points=points, level=level)
     except Exception as e:
-        return _result(index, False, '失败', reason='{}: {}'.format(type(e).__name__, sanitize(str(e), token)), elapsed=time.time() - started, name=name, points=points, level=level)
+        return _result(index, False, '失败', reason=sanitize(friendly_error(e), token), elapsed=time.time() - started, name=name, points=points, level=level)
+
+
+def _live_header(name, index, ctx):
+    """实时打印账号标题（每个账号一次）。"""
+    if ctx.get('header'):
+        return
+    ctx['header'] = True
+    say(paint('▸ {}'.format(name or account_label(index)), '1'))
+
+
+def _live_result(result):
+    """实时打印单账号签到结果行。"""
+    if result.get('ok'):
+        say('   签到：{}'.format(_result_text(result)))
+    else:
+        say('   签到：失败（{}）'.format(_result_text(result)))
+
+
+def run_account(token, index):
+    """单账号签到入口：账号名取到即打印标题，完成后立即打印结果。"""
+    ctx = {'header': False}
+    result = _run_account(token, index, ctx)
+    if not ctx.get('header'):
+        _live_header(result.get('name') or '', index, ctx)
+    _live_result(result)
+    return result
 
 
 def _result_text(r):
@@ -950,8 +1008,7 @@ def print_summary(results, elapsed):
     good = [r for r in results if r.get('ok')]
     bad = [r for r in results if not r.get('ok')]
     avail = WIDTH - 1
-    rule()
-    say(fit('运行汇总（共 {} 个账号，用时 {:.1f} 秒）'.format(len(results), elapsed), avail))
+    section('运行汇总（共 {} 个账号，用时 {:.1f} 秒）'.format(len(results), elapsed))
     if WIDTH >= 60:
         w_idx, w_st, w_cont, w_pts = 12, 10, 8, 8
         w_res = avail - (w_idx + w_st + w_cont + w_pts + 8)
@@ -1015,7 +1072,7 @@ def main():
         try:
             results.append(run_account(token, i))
         except Exception as e:
-            results.append(_result(i, False, '失败', reason='{}: {}'.format(type(e).__name__, sanitize(str(e), token))))
+            results.append(_result(i, False, '失败', reason=sanitize(friendly_error(e), token)))
 
     elapsed = time.time() - started
     ok_count, bad_count = print_summary(results, elapsed)
