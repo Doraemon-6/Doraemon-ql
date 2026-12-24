@@ -26,8 +26,8 @@ SEMIR_UNION_ID         推荐。获取：主包登录 POST https://wxa-tp.ezrpro
 SEMIR_TOKEN            可选（仅在未配置 SEMIR_UNION_ID 时生效）。获取：POST https://semir-ym.ezrpro.com/api/saas/login/plugAuth
                        响应 data.token（或抓包任一已登录社区请求的 Authorization 请求头原值，不是 Bearer）；多账号用 @ 或 # 分割
 SEMIR_ACTIONS          可选。执行动作，逗号分割：like,share,comment,post；默认全部
-SEMIR_POST_MAX         可选。本次最多发布图片帖数量，默认 3，范围 0-3
-SEMIR_COMMENT_MAX      可选。本次最多提交评论数量，默认 5，范围 0-5
+SEMIR_POST_MAX         可选。本次最多发布图片帖数量，默认按服务端当日剩余次数，设置后按该值（0-50）
+SEMIR_COMMENT_MAX      可选。本次最多提交评论数量，默认按服务端当日剩余次数，设置后按该值（0-50）
 SEMIR_TEXT_API         可选。文案接口：hitokoto（默认）或 xygeng；主接口失败自动尝试另一个
 SEMIR_IMAGE_API        可选。图片接口：picsum（默认）、pollinations（AI 穿搭图）或 pexels（需 API Key）
 SEMIR_IMAGE_QUERY      可选。pexels 搜索词，默认 fashion outfit
@@ -90,7 +90,7 @@ def friendly_error(e):
         return text
     return '操作失败'
 
-__version__ = '1.0.3'
+__version__ = '1.0.4'
 
 # 更新源：全仓固定，不由脚本自定义
 UPDATE_REPO = 'Doraemon-6/doraemon-ql'
@@ -141,8 +141,19 @@ TIMEOUT = max(1, _env_int('SEMIR_TIMEOUT', 20))
 INSTALL_TIMEOUT = 180
 DELAY_MIN = max(0.0, _env_float('SEMIR_DELAY_MIN', 1.0))
 DELAY_MAX = max(DELAY_MIN, _env_float('SEMIR_DELAY_MAX', 2.0))
-POST_MAX = max(0, min(3, _env_int('SEMIR_POST_MAX', 3)))
-COMMENT_MAX = max(0, min(5, _env_int('SEMIR_COMMENT_MAX', 5)))
+def _opt_env_int(name):
+    """可选环境变量上限：未设置返回 None（按服务端当日剩余次数），设置则按 0 以上的整数。"""
+    raw = os.getenv(name, '')
+    if raw is None or str(raw).strip() == '':
+        return None
+    try:
+        return max(0, int(raw))
+    except Exception:
+        return None
+
+
+POST_MAX = _opt_env_int('SEMIR_POST_MAX')
+COMMENT_MAX = _opt_env_int('SEMIR_COMMENT_MAX')
 STATE_PATH = (os.getenv('SEMIR_STATE_FILE', '') or '').strip() or os.path.join(SCRIPT_DIR, '.semir_state.json')
 MEDIA_DIR_OVERRIDE = (os.getenv('SEMIR_MEDIA_DIR', '') or '').strip()
 TEXT_API = (os.getenv('SEMIR_TEXT_API', '') or 'hitokoto').strip().lower()
@@ -811,18 +822,24 @@ def task_remaining(task, default_limit=0):
     return max(0, limit - done)
 
 
-def comment_quota(task, pending_submitted, cap=5, run_max=5):
-    """审核中的评论也占用当日额度，避免任务进度延迟导致重复超发。"""
+def comment_quota(task, pending_submitted, cap=5, run_max=None):
+    """审核中的评论也占用当日额度；次数取服务端 limitPerDay - 已完成，run_max 只是可选上限。"""
     if not isinstance(task, dict):
         return 0
     if str(task.get('status') or '').upper() == 'FINISHED':
         return 0
+    limit = _as_int(task.get('limitPerDay'), 0)
+    if limit <= 0:
+        limit = int(cap)
     done = max(_as_int(task.get('finishCount'), 0), _as_int(pending_submitted, 0))
-    return max(0, min(int(cap) - done, int(run_max)))
+    remain = max(0, limit - done)
+    if run_max is not None:
+        remain = min(remain, int(run_max))
+    return remain
 
 
-def plan_posts(post_task, first_task, submitted_today, post_max=3):
-    """结合每日发帖任务和首次发帖任务，算本次还能发几篇。"""
+def plan_posts(post_task, first_task, submitted_today, post_max=None):
+    """结合每日发帖任务和首次发帖任务，算本次还能发几篇；post_max 为 None 时按服务端 limitPerDay。"""
     if not isinstance(post_task, dict):
         return 0
     limit = _as_int(post_task.get('limitPerDay'), 0)
@@ -833,7 +850,8 @@ def plan_posts(post_task, first_task, submitted_today, post_max=3):
         remaining = max(0, limit - done)
     first_need = isinstance(first_task, dict) and task_remaining(first_task, 1) > 0 and _as_int(submitted_today) == 0
     desired = max(remaining, 1 if first_need else 0)
-    return max(0, min(desired, int(post_max), limit))
+    cap = limit if post_max is None else min(int(post_max), limit)
+    return max(0, min(desired, cap))
 
 
 ONLINE_UA = (
@@ -1193,7 +1211,7 @@ def run_account(api, index, opts, state):
     if 'like' in actions:
         try:
             tasks_now = api.get_tasks()
-            want = min(task_remaining(_task_map(tasks_now).get('LIKE'), 5), 5)
+            want = task_remaining(_task_map(tasks_now).get('LIKE'), 5)
             candidates = rotated([r for r in feed if not r.get('isUpvoted') and _as_int(r.get('id')) > 0], day_ordinal)
             if want <= 0:
                 say('▶ 点赞：今日已完成，无需操作')
@@ -1225,7 +1243,7 @@ def run_account(api, index, opts, state):
     if 'share' in actions:
         try:
             tasks_now = api.get_tasks()
-            want = min(task_remaining(_task_map(tasks_now).get('SHARE'), 5), 5)
+            want = task_remaining(_task_map(tasks_now).get('SHARE'), 5)
             pool = rotated([r for r in feed if _as_int(r.get('id')) > 0], day_ordinal * 5)
             if want <= 0:
                 say('▶ 分享：今日已完成，无需操作')
@@ -1427,13 +1445,13 @@ def main():
     for i, a in enumerate(args):
         try:
             if a == '--post-max' and i + 1 < len(args):
-                post_max = max(0, min(3, int(args[i + 1])))
+                post_max = max(0, min(50, int(args[i + 1])))
             elif a.startswith('--post-max='):
-                post_max = max(0, min(3, int(a.split('=', 1)[1])))
+                post_max = max(0, min(50, int(a.split('=', 1)[1])))
             elif a == '--comment-max' and i + 1 < len(args):
-                comment_max = max(0, min(5, int(args[i + 1])))
+                comment_max = max(0, min(50, int(args[i + 1])))
             elif a.startswith('--comment-max='):
-                comment_max = max(0, min(5, int(a.split('=', 1)[1])))
+                comment_max = max(0, min(50, int(a.split('=', 1)[1])))
         except ValueError:
             pass
 
