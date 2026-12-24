@@ -1,10 +1,10 @@
 {
   "yixingshudao": {
     "name": "yixingshudao",
-    "version": "1.0.5",
+    "version": "1.0.6",
     "url": "https://raw.githubusercontent.com/Doraemon-6/doraemon-ql/main/yixingshudao.py",
-    "updated": "2026-12-23",
-    "note": "修复多账号登录校验失败的问题"
+    "updated": "2026-12-24",
+    "note": "日志改为标题式分段并实时输出，优化多账号备注与更新检查"
   },
   "mstgfqjd_qiandao": {
     "name": "mstgfqjd_qiandao",
