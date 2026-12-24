@@ -47,7 +47,24 @@ import subprocess
 import urllib.error
 import urllib.request
 
-__version__ = '1.0.5'
+
+def friendly_error(e):
+    """把异常翻成用户看得懂的中文；日志不出现异常类名、SSL、urlopen 等英文技术文本。"""
+    if isinstance(e, urllib.error.HTTPError):
+        return '网络请求失败（HTTP {}）'.format(e.code)
+    text = str(e or '').strip()
+    low = text.lower()
+    if isinstance(e, TimeoutError) or 'timed out' in low or 'timeout' in low:
+        return '网络超时'
+    if 'ssl' in low or 'certificate' in low:
+        return '网络连接异常'
+    if isinstance(e, (urllib.error.URLError, ConnectionError)):
+        return '网络连接失败'
+    if text and re.search(r'[\u4e00-\u9fff]', text):
+        return text
+    return '操作失败'
+
+__version__ = '1.0.6'
 
 API_BASE = os.getenv('SDJ_API_BASE', 'https://sdjtsjf.shudaodsj.com/api').rstrip('/')
 APPID = os.getenv('SDJ_APPID', 'wxae3aa873b2dfd3b9')
@@ -125,8 +142,9 @@ def say(text=''):
     print(text, flush=True)
 
 
-def rule():
-    say(paint('─' * max(12, min(WIDTH - 1, 24)), '2'))
+def section(title):
+    """分段标题：▸ 标题（取代横线分隔，手机与电脑显示一致）。"""
+    say(' ' + paint('▸ ' + str(title), '1'))
 
 
 def dwidth(text):
@@ -207,9 +225,9 @@ def _ensure_deps(deps, optional=False):
                 )
             except Exception as e:
                 if optional:
-                    say('  可选依赖 {} 安装失败：{}'.format(pkg, e))
+                    say('  可选依赖 {} 安装失败：{}'.format(pkg, friendly_error(e)))
                     continue
-                say('✗ 依赖 {} 安装失败：{}'.format(pkg, e))
+                say('✗ 依赖 {} 安装失败：{}'.format(pkg, friendly_error(e)))
                 return False
 
     still = [m for m in deps if importlib.util.find_spec(m) is None]
@@ -240,7 +258,12 @@ def _cache_bust(url):
     return '{}{}t={}'.format(url, sep, int(time.time() * 1000))
 
 
-def fetch_remote(url):
+META_FETCH_ATTEMPTS = 2  # version.json / notice.json 这类元数据：重试次数
+META_FETCH_TIMEOUT = 3   # 元数据单次超时（秒）；脚本本体下载仍走默认 TIMEOUT
+META_FETCH_BUDGET = 5    # 元数据单次抓取的总墙钟预算（秒），各阶段超时不叠加
+
+
+def fetch_remote(url, attempts=15, timeout=TIMEOUT, budget=None):
     """更新/公告文本下载；校验长度并用 Range 断点续传，避免 IncompleteRead。"""
     request_url = _cache_bust(url)
     base_headers = {
@@ -254,14 +277,22 @@ def fetch_remote(url):
     received = 0
     expected = None
     last_error = None
-    for attempt in range(15):
+    deadline = None if budget is None else time.monotonic() + budget
+    for attempt in range(attempts):
+        if deadline is not None:
+            remain = deadline - time.monotonic()
+            if remain <= 0.2:
+                break
+            attempt_timeout = min(timeout, remain)
+        else:
+            attempt_timeout = timeout
         before = received
         headers = dict(base_headers)
         if received:
             headers['Range'] = 'bytes={}-'.format(received)
         req = urllib.request.Request(request_url, headers=headers)
         try:
-            with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+            with urllib.request.urlopen(req, timeout=attempt_timeout) as resp:
                 status = resp.getcode()
                 skip = 0
                 if status == 200:
@@ -307,7 +338,9 @@ def fetch_remote(url):
             last_error = e
         except Exception as e:
             last_error = e
-        if attempt < 14:
+            if received == 0 and isinstance(e, (urllib.error.URLError, TimeoutError, ConnectionError)):
+                break
+        if attempt < attempts - 1:
             time.sleep(0.2 if received > before else min(2, attempt + 1) * 0.5)
     raise last_error or IOError('下载失败')
 
@@ -315,22 +348,22 @@ def fetch_remote(url):
 def load_remote():
     if UPDATE_RAW_URL:
         try:
-            text = fetch_remote(UPDATE_RAW_URL)
+            text = fetch_remote(UPDATE_RAW_URL, attempts=META_FETCH_ATTEMPTS, timeout=META_FETCH_TIMEOUT, budget=META_FETCH_BUDGET)
         except Exception as e:
-            return None, '', '', '拉取失败：{}: {}'.format(type(e).__name__, e)
+            return None, '', '', '拉取失败：{}'.format(friendly_error(e))
         m = re.search(r"__version__\s*=\s*['\"]([^'\"]+)['\"]", text)
         if not m:
             return None, '', '', '远端文件里找不到 __version__'
         return m.group(1), UPDATE_RAW_URL, '', ''
 
     try:
-        cfg = json.loads(fetch_remote(CONFIG_URL))
+        cfg = json.loads(fetch_remote(CONFIG_URL, attempts=META_FETCH_ATTEMPTS, timeout=META_FETCH_TIMEOUT, budget=META_FETCH_BUDGET))
     except urllib.error.HTTPError as e:
         if e.code == 404:
             return None, '', '', 'version.json 不存在（HTTP 404）'
         return None, '', '', '读取 version.json 失败：HTTP {}'.format(e.code)
     except Exception as e:
-        return None, '', '', '读取 version.json 失败：{}: {}'.format(type(e).__name__, e)
+        return None, '', '', '读取 version.json 失败：{}'.format(friendly_error(e))
     if not isinstance(cfg, dict):
         return None, '', '', 'version.json 不是合法的 JSON 对象'
     node = cfg.get(SCRIPT_NAME)
@@ -379,7 +412,7 @@ def check_update(write=True, force=False):
         try:
             text = fetch_remote(script_url)
         except Exception as e:
-            say(paint('✗ 脚本下载失败：{}: {}'.format(type(e).__name__, e), '31'))
+            say(paint('✗ 脚本下载失败：{}'.format(friendly_error(e)), '31'))
             return 1
         m = re.search(r"__version__\s*=\s*['\"]([^'\"]+)['\"]", text)
         if m and m.group(1) == remote_version:
@@ -407,7 +440,7 @@ def check_update(write=True, force=False):
         except Exception:
             pass
     except Exception as e:
-        say(paint('✗ 写入失败：{}: {}'.format(type(e).__name__, e), '31'))
+        say(paint('✗ 写入失败：{}'.format(friendly_error(e)), '31'))
         try:
             os.remove(tmp)
         except Exception:
@@ -421,7 +454,7 @@ def check_update(write=True, force=False):
 
 def fetch_notice():
     try:
-        data = json.loads(fetch_remote(NOTICE_URL))
+        data = json.loads(fetch_remote(NOTICE_URL, attempts=META_FETCH_ATTEMPTS, timeout=META_FETCH_TIMEOUT, budget=META_FETCH_BUDGET))
         return str(data.get('version', '')), str(data.get('content', ''))
     except Exception:
         return '', ''
@@ -448,13 +481,11 @@ def show_notice():
             with open(NOTICE_FLAG, encoding='utf-8') as f:
                 if f.read().strip() == version:
                     return
-        rule()
-        say(' 公告')
+        section('公告')
         for line in content.splitlines():
             rendered = render_md_line(line)
             if rendered:
                 say('     {}'.format(cut(rendered, WIDTH - 5)))
-        rule()
         if version:
             with open(NOTICE_FLAG, 'w', encoding='utf-8') as f:
                 f.write(version)
@@ -579,7 +610,7 @@ def sync_env_remarks(results):
     try:
         conn = sqlite3.connect(db_path, timeout=10)
     except sqlite3.Error as e:
-        return '✗ 备注同步失败：打开青龙数据库失败（{}）'.format(type(e).__name__)
+        return '✗ 备注同步失败：打开青龙数据库失败（{}）'.format(friendly_error(e))
     try:
         with conn:
             has_table = conn.execute(
@@ -605,7 +636,7 @@ def sync_env_remarks(results):
             return '✓ 备注已同步 → {}'.format(remark)
         return ''
     except sqlite3.Error as e:
-        return '✗ 备注同步失败：{}'.format(type(e).__name__)
+        return '✗ 备注同步失败：{}'.format(friendly_error(e))
     finally:
         conn.close()
 
@@ -644,7 +675,7 @@ def http_json(method, path, headers, body=None):
         raw = e.read().decode('utf-8', 'replace')
         status = e.code
     except Exception as e:
-        return 0, None, '{}: {}'.format(type(e).__name__, e)
+        return 0, None, friendly_error(e)
     try:
         return status, json.loads(raw), raw
     except Exception:
@@ -702,7 +733,7 @@ def account_label(result, index=None):
 
 
 def print_head(index, name):
-    say(' ' + paint(cut(account_label({'name': name, 'index': index}), WIDTH - 2), '1'))
+    say(' ' + paint('▸ ' + cut(account_label({'name': name, 'index': index}), WIDTH - 4), '1'))
 
 
 def print_fail(msg):
@@ -717,7 +748,7 @@ def run_account(token, index):
 
     exp = payload.get('exp')
     if isinstance(exp, int) and exp < int(time.time()):
-        result['msg'] = 'token 已过期（{}），请重新抓包替换 SDJTSJF_TOKEN 中对应 token'.format(
+        result['msg'] = '账号已过期（{}），请重新抓包替换 SDJTSJF_TOKEN 中对应 token'.format(
             time.strftime('%Y-%m-%d %H:%M', time.localtime(exp)))
         print_head(index, result['name'])
         print_fail(result['msg'])
@@ -794,7 +825,7 @@ def print_summary(results, seconds):
     table_mode = (7 + name_w + 8 + 7 + 7 + 9) <= WIDTH
 
     say()
-    rule()
+    section('汇总')
     say(' {} · {} · 用时 {}'.format(
         paint('成功 {}'.format(len(ok)), '32' if ok else '2'),
         paint('失败 {}'.format(len(bad)), '31' if bad else '32'),
@@ -843,7 +874,6 @@ def print_summary(results, seconds):
             else:
                 say(' ' + paint('✗', '31') + ' ' + paint(cut(label, WIDTH - 3), '1'))
                 say('    ' + paint(r['msg'], '2'))
-    rule()
     return ok, bad
 
 
@@ -858,7 +888,7 @@ def notify(title, content):
         from notify import send
         send(title, content)
     except Exception as e:
-        say(paint('通知未发送：{}: {}'.format(type(e).__name__, e), '2'))
+        say(paint('通知未发送：{}'.format(friendly_error(e)), '2'))
 
 
 def main():
@@ -882,15 +912,13 @@ def main():
         return 1
 
     lo, hi = parse_delay()
-    rule()
-    say(' ' + paint('易行蜀道 · 每日签到', '1;36'))
+    say(' ' + paint('▸ 易行蜀道 · 每日签到', '1;36'))
     info = ' {} · {} 个账号 · 间隔 {:.0f}~{:.0f} 秒'.format(now_text(), len(tokens), lo, hi)
     if dwidth(info) <= WIDTH:
         say(paint(info, '2'))
     else:
         say(paint(' ' + now_text(), '2'))
         say(paint(' {} 个账号 · 间隔 {:.0f}~{:.0f} 秒'.format(len(tokens), lo, hi), '2'))
-    rule()
     say()
 
     results = []
@@ -906,17 +934,17 @@ def main():
             results.append(run_account(token, i))
         except Exception as e:
             results.append({'index': i, 'name': '账号{}'.format(i), 'ok': False,
-                            'msg': '{}: {}'.format(type(e).__name__, e),
+                            'msg': friendly_error(e),
                             'days': None, 'round': None, 'points': None, 'balance': None})
             print_head(i, '账号{}'.format(i))
-            print_fail('运行异常 {}: {}'.format(type(e).__name__, e))
+            print_fail('运行异常 {}'.format(friendly_error(e)))
 
     ok, bad = print_summary(results, time.time() - started)
 
     try:
         remark_msg = sync_env_remarks(results)
     except Exception as e:
-        remark_msg = '✗ 备注同步失败：{}'.format(type(e).__name__)
+        remark_msg = '✗ 备注同步失败：{}'.format(friendly_error(e))
     if remark_msg:
         say(cut(remark_msg, WIDTH - 1))
 
