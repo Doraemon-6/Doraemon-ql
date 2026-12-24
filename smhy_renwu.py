@@ -45,8 +45,6 @@ COLUMNS                可选。SDJ_WIDTH 未设置时的输出宽度
 运行
 ----
 python3 smhy_renwu.py                    # 检查更新并执行全部未完成任务
-python3 smhy_renwu.py --status           # 只读查看任务、积分、今日待审核发帖
-python3 smhy_renwu.py --dry-run          # 只读打印本次执行计划
 python3 smhy_renwu.py --only like,share  # 只执行指定动作
 python3 smhy_renwu.py --update           # 有新版就下载替换
 python3 smhy_renwu.py --check            # 只检查更新，不写入
@@ -75,7 +73,24 @@ import urllib.request
 import uuid
 from datetime import datetime, timedelta, timezone
 
-__version__ = '1.0.2'
+
+def friendly_error(e):
+    """把异常翻成用户看得懂的中文；日志不出现异常类名、SSL、urlopen 等英文技术文本。"""
+    if isinstance(e, urllib.error.HTTPError):
+        return '网络请求失败（HTTP {}）'.format(e.code)
+    text = str(e or '').strip()
+    low = text.lower()
+    if isinstance(e, TimeoutError) or 'timed out' in low or 'timeout' in low:
+        return '网络超时'
+    if 'ssl' in low or 'certificate' in low:
+        return '网络连接异常'
+    if isinstance(e, (urllib.error.URLError, ConnectionError)):
+        return '网络连接失败'
+    if text and re.search(r'[\u4e00-\u9fff]', text):
+        return text
+    return '操作失败'
+
+__version__ = '1.0.3'
 
 # 更新源：全仓固定，不由脚本自定义
 UPDATE_REPO = 'Doraemon-6/doraemon-ql'
@@ -244,8 +259,9 @@ def fit(text, width):
     return s + ' ' * max(0, int(width) - dwidth(s))
 
 
-def rule():
-    say('─' * max(12, min(WIDTH - 1, 24)))
+def section(title):
+    """分段标题：▸ 标题（取代横线分隔，手机与电脑显示一致）。"""
+    say('▸ ' + str(title))
 
 
 def sanitize(text, token=None):
@@ -330,12 +346,12 @@ def notify(title, content):
     except ImportError:
         return
     except Exception as e:
-        say('通知未发送：{}'.format(e))
+        say('通知未发送：{}'.format(friendly_error(e)))
         return
     try:
         send(title, content)
     except Exception as e:
-        say('通知未发送：{}'.format(e))
+        say('通知未发送：{}'.format(friendly_error(e)))
 
 
 def parse_version(value):
@@ -355,19 +371,32 @@ def _cache_bust(url):
     return '{}{}t={}'.format(url, sep, int(time.time() * 1000))
 
 
-def fetch_text_url(url):
+META_FETCH_ATTEMPTS = 2  # version.json / notice.json 这类元数据：重试次数
+META_FETCH_TIMEOUT = 3   # 元数据单次超时（秒）；脚本本体下载仍走默认 TIMEOUT
+META_FETCH_BUDGET = 5    # 元数据单次抓取的总墙钟预算（秒），各阶段超时不叠加
+
+
+def fetch_text_url(url, attempts=15, timeout=TIMEOUT, budget=None):
     """轻量文本请求；Range 断点续传，避免半包。"""
     request_url = _cache_bust(url)
     base_headers = {'User-Agent': 'Mozilla/5.0', 'Cache-Control': 'no-cache', 'Accept-Encoding': 'identity'}
     parts, received, expected, last_error = [], 0, None, None
-    for attempt in range(15):
+    deadline = None if budget is None else time.monotonic() + budget
+    for attempt in range(attempts):
+        if deadline is not None:
+            remain = deadline - time.monotonic()
+            if remain <= 0.2:
+                break
+            attempt_timeout = min(timeout, remain)
+        else:
+            attempt_timeout = timeout
         before = received
         headers = dict(base_headers)
         if received:
             headers['Range'] = 'bytes={}-'.format(received)
         req = urllib.request.Request(request_url, headers=headers)
         try:
-            with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+            with urllib.request.urlopen(req, timeout=attempt_timeout) as resp:
                 status = resp.getcode()
                 skip = 0
                 if status == 200:
@@ -407,7 +436,9 @@ def fetch_text_url(url):
             last_error = e
         except Exception as e:
             last_error = e
-        if attempt < 14:
+            if received == 0 and isinstance(e, (urllib.error.URLError, TimeoutError, ConnectionError)):
+                break
+        if attempt < attempts - 1:
             time.sleep(0.2 if received > before else min(2, attempt + 1) * 0.5)
     raise last_error or IOError('下载失败')
 
@@ -415,7 +446,7 @@ def fetch_text_url(url):
 def check_update(write=True, force=False):
     say(fit('检查更新：{}'.format(REPO_WEB_URL), WIDTH - 1))
     try:
-        remote_registry = json.loads(fetch_text_url(VERSION_URL))
+        remote_registry = json.loads(fetch_text_url(VERSION_URL, attempts=META_FETCH_ATTEMPTS, timeout=META_FETCH_TIMEOUT, budget=META_FETCH_BUDGET))
         if not isinstance(remote_registry, dict):
             raise ValueError('version.json 不是对象')
         node = remote_registry.get(SCRIPT_NAME)
@@ -425,7 +456,7 @@ def check_update(write=True, force=False):
         remote_url = node.get('url', '')
         remote_tuple, local_tuple = parse_version(remote_version), parse_version(__version__)
     except Exception as e:
-        say('✗ 更新源不可用：{}'.format(cut(str(e), WIDTH - 1)))
+        say('✗ 更新源不可用：{}'.format(cut(friendly_error(e), WIDTH - 1)))
         return 2
 
     if remote_tuple <= local_tuple and not force:
@@ -447,7 +478,7 @@ def check_update(write=True, force=False):
         try:
             remote_script = fetch_text_url(remote_url)
         except Exception as e:
-            say('✗ 更新源不可用：下载失败 {}'.format(cut(str(e), WIDTH - 1)))
+            say('✗ 更新源不可用：下载失败 {}'.format(cut(friendly_error(e), WIDTH - 1)))
             return 2
         downloaded_version = extract_version(remote_script)
         if downloaded_version == remote_version:
@@ -480,7 +511,7 @@ def check_update(write=True, force=False):
                 shutil.copy2(bak_path, SCRIPT_PATH)
             except OSError:
                 pass
-        say('✗ 写入更新失败：{}，已保留原文件'.format(cut(str(e), WIDTH - 1)))
+        say('✗ 写入更新失败：{}，已保留原文件'.format(cut(friendly_error(e), WIDTH - 1)))
         return 1
 
 
@@ -496,7 +527,7 @@ def render_notice_line(line):
 
 def show_notice():
     try:
-        obj = json.loads(fetch_text_url(NOTICE_URL))
+        obj = json.loads(fetch_text_url(NOTICE_URL, attempts=META_FETCH_ATTEMPTS, timeout=META_FETCH_TIMEOUT, budget=META_FETCH_BUDGET))
         if not isinstance(obj, dict):
             return
         content, version = obj.get('content'), obj.get('version')
@@ -512,9 +543,7 @@ def show_notice():
     except Exception:
         return
 
-    rule()
-    say('公告')
-    rule()
+    section('公告')
     last_blank = False
     for raw in content.splitlines():
         line = render_notice_line(raw)
@@ -570,7 +599,7 @@ def http_json(method, url, headers, body=None, timeout=None):
         except Exception:
             raw = b''
     except Exception as e:
-        return 0, None, '{}: {}'.format(type(e).__name__, e)
+        return 0, None, friendly_error(e)
     text = raw.decode('utf-8', 'replace')
     try:
         parsed = json.loads(text)
@@ -896,7 +925,7 @@ def fetch_online_quote(preferred=None, timeout=None):
         try:
             return fetch_hitokoto(timeout=timeout) if name == 'hitokoto' else fetch_xygeng(timeout=timeout)
         except Exception as e:
-            failures.append('{}: {}'.format(name, cut(str(e), 80)))
+            failures.append('{}: {}'.format(name, cut(friendly_error(e), 80)))
     raise ApiError('在线文案接口均不可用：{}'.format('；'.join(failures) or '未配置'))
 
 
@@ -1124,7 +1153,7 @@ def _fetch_feed_pool(api, page_count=2):
 
 
 def _err_text(e, token=None):
-    return cut(sanitize('{}: {}'.format(type(e).__name__, e), token), max(40, WIDTH - 8))
+    return cut(sanitize(friendly_error(e), token), max(40, WIDTH - 8))
 
 
 def run_account(api, index, opts, state):
@@ -1139,10 +1168,9 @@ def run_account(api, index, opts, state):
     except Exception:
         pass
     say('')
-    rule()
     name = api.nickname or ''
     account = mask_nickname(name) or mask_account(api.card_number or api.member_id) or '({})'.format(index)
-    say('{} {}，积分:{}'.format(label, account, before_points))
+    say('▸ {} {}，积分:{}'.format(label, account, before_points))
     say('任务前 {}'.format(task_brief(before_tasks)))
     result = {
         'ok': True, 'label': label, 'account': account, 'member_id': api.member_id,
@@ -1150,16 +1178,7 @@ def run_account(api, index, opts, state):
         'before_coin': before_coin, 'after_coin': before_coin,
         'before_tasks': before_tasks, 'after_tasks': before_tasks, 'actions': {}, 'errors': [],
     }
-    if opts['mode'] == 'status':
-        try:
-            my_posts = api.get_my_posts()
-            say('今日已提交发帖（含待审核）：{} 篇'.format(count_posts_today(my_posts, today)))
-        except Exception as e:
-            say('今日发帖读取失败：{}'.format(_err_text(e, api.token)))
-        return result
-
     actions = set(opts['actions'])
-    dry = opts['mode'] == 'dry_run'
     errors = result['errors']
     feed = []
 
@@ -1181,9 +1200,6 @@ def run_account(api, index, opts, state):
                 result['actions']['like'] = {'done': 0, 'reward': 0, 'planned': 0}
             elif not candidates:
                 raise ApiError('没有找到未点赞的帖子')
-            elif dry:
-                say('▶ 点赞：计划 {} 次（剩余 {} 次）'.format(min(want, len(candidates)), want))
-                result['actions']['like'] = {'done': 0, 'reward': 0, 'planned': min(want, len(candidates))}
             else:
                 done, reward, errs = 0, 0, 0
                 for rec in candidates:
@@ -1216,9 +1232,6 @@ def run_account(api, index, opts, state):
                 result['actions']['share'] = {'done': 0, 'reward': 0, 'planned': 0}
             elif not pool:
                 raise ApiError('没有可分享的帖子')
-            elif dry:
-                say('▶ 分享：计划 {} 次（剩余 {} 次）'.format(min(want, len(pool)), want))
-                result['actions']['share'] = {'done': 0, 'reward': 0, 'planned': min(want, len(pool))}
             else:
                 done, reward, errs = 0, 0, 0
                 for rec in pool:
@@ -1250,9 +1263,6 @@ def run_account(api, index, opts, state):
             if want <= 0:
                 say('▶ 评论：今日已提交或已获积分 {} 条，无需再发'.format(max(pending, _as_int((_task_map(tasks_now).get('COMMENTS') or {}).get('finishCount')))))
                 result['actions']['comment'] = {'done': 0, 'planned': 0}
-            elif dry:
-                say('▶ 评论：计划提交 {} 条（今日待审核记录 {} 条）'.format(want, pending))
-                result['actions']['comment'] = {'done': 0, 'planned': want}
             else:
                 done, errs = 0, 0
                 bucket = _day_bucket(acct_state, today)
@@ -1267,8 +1277,7 @@ def run_account(api, index, opts, state):
                             'time': int(time.time()), 'audit': 'PENDING',
                         })
                         done += 1
-                        if not dry:
-                            save_state(state, opts['state_path'])
+                        save_state(state, opts['state_path'])
                     except Exception as e:
                         errs += 1
                         errors.append('评论：{}'.format(_err_text(e, api.token)))
@@ -1302,12 +1311,6 @@ def run_account(api, index, opts, state):
             if want <= 0:
                 say('▶ 发帖：今日已提交或已获积分 {} 篇，无需再发'.format(submitted))
                 result['actions']['post'] = {'done': 0, 'planned': 0}
-            elif dry:
-                source = '本地图片 {}'.format(opts.get('media_dir')) if local_files else '在线接口 文案={} 图片={}'.format(
-                    opts.get('text_api'), opts.get('image_api'))
-                say('▶ 发帖：计划发布 {} 篇（今日已提交 {} 篇，剩余额度 {} 篇；来源：{}）'.format(
-                    want, submitted, max(0, 3 - submitted), source))
-                result['actions']['post'] = {'done': 0, 'planned': want}
             else:
                 done, errs = 0, 0
                 bucket = _day_bucket(acct_state, today)
@@ -1374,8 +1377,7 @@ def run_account(api, index, opts, state):
 
 
 def print_summary(results, elapsed):
-    rule()
-    say('执行汇总（用时 {:.1f} 秒）'.format(elapsed))
+    say('▸ 执行汇总（用时 {:.1f} 秒）'.format(elapsed))
     good = bad = 0
     for r in results:
         if r.get('ok'):
@@ -1399,16 +1401,9 @@ def main():
     if '--check' in args:
         return check_update(write=False)
 
-    mode = 'run'
-    if '--status' in args:
-        mode = 'status'
-    elif '--dry-run' in args:
-        mode = 'dry_run'
-
-    if mode == 'run' and '--no-update' not in args and str(os.getenv('SEMIR_SKIP_UPDATE', '')).strip() != '1':
+    if '--no-update' not in args and str(os.getenv('SEMIR_SKIP_UPDATE', '')).strip() != '1':
         check_update(write=True)   # 失败不阻塞
-    if mode != 'status':
-        show_notice()              # 失败静默
+    show_notice()                  # 失败静默
 
     accounts = parse_accounts()
     if not accounts:
@@ -1424,7 +1419,7 @@ def main():
                 action_text = a.split('=', 1)[1]
         actions = parse_actions(action_text)
     except ValueError as e:
-        say('✗ ' + str(e))
+        say('✗ ' + friendly_error(e))
         return 1
 
     post_max = POST_MAX
@@ -1443,7 +1438,7 @@ def main():
             pass
 
     opts = {
-        'mode': mode, 'actions': actions, 'post_max': post_max, 'comment_max': comment_max,
+        'actions': actions, 'post_max': post_max, 'comment_max': comment_max,
         'state_path': STATE_PATH, 'media_dir': MEDIA_DIR_OVERRIDE,
         'text_api': TEXT_API, 'image_api': IMAGE_API,
         'delay_min': DELAY_MIN, 'delay_max': DELAY_MAX,
@@ -1472,11 +1467,10 @@ def main():
         if idx < len(accounts):
             polite_sleep(DELAY_MIN, DELAY_MAX)
 
-    if mode == 'run':
-        try:
-            save_state(state, STATE_PATH)
-        except Exception as e:
-            say('✗ 状态保存失败：{}'.format(_err_text(e)))
+    try:
+        save_state(state, STATE_PATH)
+    except Exception as e:
+        say('✗ 状态保存失败：{}'.format(_err_text(e)))
 
     elapsed = time.time() - started
     ok_count, bad_count = print_summary(results, elapsed)
