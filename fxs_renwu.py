@@ -64,7 +64,24 @@ from urllib import request as urlrequest
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlencode
 
-__version__ = '1.0.1'
+
+def friendly_error(e):
+    """把异常翻成用户看得懂的中文；日志不出现异常类名、SSL、urlopen 等英文技术文本。"""
+    if isinstance(e, HTTPError):
+        return '网络请求失败（HTTP %s）' % e.code
+    text = str(e or '').strip()
+    low = text.lower()
+    if isinstance(e, TimeoutError) or 'timed out' in low or 'timeout' in low:
+        return '网络超时'
+    if 'ssl' in low or 'certificate' in low:
+        return '网络连接异常'
+    if isinstance(e, (URLError, ConnectionError)):
+        return '网络连接失败'
+    if text and re.search(r'[\u4e00-\u9fff]', text):
+        return text
+    return '操作失败'
+
+__version__ = '1.0.2'
 
 APP_NAME = '粉象生活'
 REMARK_PROJECT = APP_NAME
@@ -155,8 +172,8 @@ def _calc_width():
         except Exception:
             w = None
         if w is None:
-            # 青龙面板/重定向日志没有终端宽度可读：用手机可读的安全宽度 36 列
-            w = 36
+            # 非 TTY（青龙面板/重定向日志）读不到屏幕宽度：默认 80 列（电脑完整）；手机窄屏用 SDJ_WIDTH 覆盖
+            w = 80
     return max(24, min(120, w))
 
 
@@ -231,8 +248,9 @@ def fit(text, width):
     return pad(cut(text, width), width)
 
 
-def rule():
-    say(paint('─' * max(12, WIDTH - 1), '2'))
+def section(title):
+    """分段标题：▸ 标题（取代横线分隔，手机与电脑显示一致）。"""
+    say(paint('▸ ' + str(title), '1'))
 
 
 # ---------------------------------------------------------------------------
@@ -512,7 +530,7 @@ def parse_accounts():
     except UnicodeDecodeError:
         raise ValueError('凭据文件不是 UTF-8：%s' % path)
     except OSError as e:
-        raise ValueError('凭据文件不可读：%s（%s）' % (path, type(e).__name__))
+        raise ValueError('凭据文件不可读：%s（%s）' % (path, friendly_error(e)))
     return parse_config_text(raw, path)
 
 
@@ -612,7 +630,7 @@ def _request_sign(algorithm, params, headers):
             raise SignApiError('签名接口不可用（HTTP 404%s），请确认接口已部署签名算法' % suffix)
         raise SignApiError('签名接口返回 HTTP %s%s' % (e.code, suffix))
     except (URLError, OSError, TimeoutError) as e:
-        raise SignApiError('签名接口请求失败（%s）' % type(e).__name__)
+        raise SignApiError('签名接口请求失败（%s）' % friendly_error(e))
     try:
         data = json.loads(raw.decode('utf-8'))
     except Exception:
@@ -766,7 +784,7 @@ def http_request(method, url, params=None, acc=None, h5=False, source='', timeou
             raw = b''
         status = e.code
     except (URLError, OSError, TimeoutError) as e:
-        return 0, None, '%s: %s' % (type(e).__name__, e)
+        return 0, None, friendly_error(e)
     text = raw.decode('utf-8', errors='replace')
     try:
         data = json.loads(text)
@@ -855,7 +873,7 @@ def _download_bytes(url, expected_total=None, tries=4, timeout=8):
         try:
             status, hdrs, data = _http_fetch(cache_url, headers, timeout=timeout)
         except Exception as e:
-            last_err = '%s: %s' % (type(e).__name__, e)
+            last_err = friendly_error(e)
             time.sleep(0.4)
             continue
         if status == 206:
@@ -966,7 +984,7 @@ def check_update(write=False, force=False, quiet=False):
             for line in BRAND_HINT_LINES:
                 say(cut(line, WIDTH - 1))
         else:
-            say(cut('%s 更新检查失败：%s' % (BAD, e), WIDTH - 1))
+            say(cut('%s 更新检查失败：%s' % (BAD, friendly_error(e)), WIDTH - 1))
         return 2
 
 
@@ -999,16 +1017,13 @@ def show_notice():
                         return
         except Exception:
             pass
-        rule()
-        say(paint('公告', '1'))
-        rule()
+        say(paint('▸ 公告', '1'))
         for raw in content.splitlines():
             line = _render_notice_line(raw)
             if line.strip() == '':
                 say('')
             else:
                 say(cut(line, WIDTH - 5))
-        rule()
         try:
             with open(NOTICE_FLAG, 'w', encoding='utf-8') as f:
                 f.write(ver)
@@ -1110,15 +1125,31 @@ def _remark_account_names(results):
     return names
 
 
+def _env_row_blocks(value):
+    """统计一行 FXS_CONFIG 值里含几个账号块（青龙同名变量 & 拼接 / 空行 / --- 分块，token 再按 @/# 拆）。"""
+    s = (value or '').strip()
+    if not s:
+        return 0
+    s = re.sub(r'&(?=(?:export\s+)?FXS_TOKEN\s*=)', '\n\n', s, flags=re.I)
+    s = re.sub(r'&(?=(?:export\s+)?token\s*=)', '\n\n', s, flags=re.I)
+    chunks = [c for c in re.split(r'(?m)^\s*---\s*$|\n\s*\n', s) if c.strip()]
+    total = 0
+    for chunk in chunks:
+        m = re.search(r'(?im)^\s*(?:export\s+)?(?:FXS_TOKEN|token)\s*=\s*(.+)$', chunk)
+        total += max(1, len(_split_multi(m.group(1)))) if m else 1
+    return total or 1
+
+
 def sync_env_remarks(results):
     """把本次取到的脱敏账号名写入青龙环境变量「备注」（Envs.remarks）。
 
     青龙面板在脚本所在容器/主机本地运行，直接改本地 SQLite 数据库即可，无需任何 HTTP 调用。
+    多行同名 FXS_CONFIG（每行一个账号）按青龙拼接顺序逐行对应该账号的脱敏名；单行含多账号才用「、」连接。
     返回一行状态文本（成功/失败/跳过提示）；未在青龙环境运行、未启用或无需变更时返回空串。
     任何异常都由调用方兜底，不影响脚本退出码。
     """
-    names = _remark_account_names(results)
-    if not names:
+    results = list(results or [])
+    if not _remark_account_names(results):
         return ''
     targets = _remark_env_names()
     if not targets:
@@ -1126,12 +1157,11 @@ def sync_env_remarks(results):
     db_path = _ql_db_path()
     if not os.path.isfile(db_path):
         return ''
-    remark = '{}：{}'.format(REMARK_PROJECT, '、'.join(names))
     placeholders = ','.join('?' for _ in targets)
     try:
         conn = sqlite3.connect(db_path, timeout=10)
     except sqlite3.Error as e:
-        return '%s 备注同步失败：打开青龙数据库失败（%s）' % (BAD, type(e).__name__)
+        return '%s 备注同步失败：打开青龙数据库失败（%s）' % (BAD, friendly_error(e))
     try:
         with conn:
             has_table = conn.execute(
@@ -1141,23 +1171,45 @@ def sync_env_remarks(results):
             cols = {row[1] for row in conn.execute('PRAGMA table_info(Envs)').fetchall()}
             if 'remarks' not in cols or 'name' not in cols:
                 return '%s 备注同步跳过：Envs 表缺少 remarks 字段' % WAIT
+            order = []
+            if 'isPinned' in cols:
+                order.append('COALESCE(isPinned, 0) DESC')
+            if 'position' in cols:
+                order.append('position DESC')
+            if 'createdAt' in cols:
+                order.append('createdAt ASC')
+            order_sql = (' ORDER BY ' + ', '.join(order)) if order else ''
             rows = conn.execute(
-                'SELECT id, name, remarks FROM Envs WHERE name IN (%s)' % placeholders, targets).fetchall()
+                'SELECT id, name, remarks, value FROM Envs WHERE name IN (%s)%s' % (placeholders, order_sql),
+                targets).fetchall()
             if not rows:
                 return '%s 备注同步跳过：青龙环境变量中未找到 %s' % (WAIT, '、'.join(targets))
+            per_row = None
+            if targets == ['FXS_CONFIG']:
+                counts = [_env_row_blocks(r[3]) for r in rows]
+                if counts and sum(counts) == len(results):
+                    per_row = []
+                    start = 0
+                    for k in counts:
+                        per_row.append(results[start:start + k])
+                        start += k
             changed = []
-            for env_id, env_name, old in rows:
+            for i, (env_id, env_name, old, _value) in enumerate(rows):
+                row_names = _remark_account_names(per_row[i] if per_row is not None else results)
+                if not row_names:
+                    continue
+                remark = '{}：{}'.format(REMARK_PROJECT, '、'.join(row_names))
                 if (old or '') == remark:
                     continue
                 cur = conn.execute('UPDATE Envs SET remarks = ? WHERE id = ? AND name = ?',
                                    (remark, env_id, env_name))
-                if cur.rowcount and str(env_name) not in changed:
-                    changed.append(str(env_name))
+                if cur.rowcount and remark not in changed:
+                    changed.append(remark)
         if changed:
-            return '%s 备注已同步 → %s' % (OK, remark)
+            return '%s 备注已同步 → %s' % (OK, '；'.join(changed))
         return ''
     except sqlite3.Error as e:
-        return '%s 备注同步失败：%s' % (BAD, type(e).__name__)
+        return '%s 备注同步失败：%s' % (BAD, friendly_error(e))
     finally:
         conn.close()
 
@@ -1581,9 +1633,7 @@ class _LiveReporter:
     def header(self, result):
         if self._header_done:
             return
-        rule()
-        say(paint(_account_header_line(result), '1'))
-        rule()
+        say(paint('▸ ' + _account_header_line(result), '1'))
         self._header_done = True
         self._content_since_header = False
 
@@ -1602,9 +1652,7 @@ class _LiveReporter:
         if not self._header_done:
             self.header(result)
         # 动作/备注已在执行时逐条打印；这里补打最终余额与提现状态
-        # 若标题后没有任何动作/备注（如登录校验失败），标题后的横线已经是分隔线，不再重复打印。
-        if self._content_since_header:
-            rule()
+        # 不再用横线分隔；分段标题由 header() 输出
         for line in _score_lines(result):
             say(line)
         for line in _lottery_lines(result):
@@ -1769,10 +1817,9 @@ def _note_line(note):
 
 
 def print_summary(results, elapsed):
-    rule()
     ok = sum(1 for r in results if r.get('ok'))
     bad = len(results) - ok
-    say(paint('汇总', '1'))
+    say(paint('▸ 汇总', '1'))
     if WIDTH >= 60:
         if WIDTH >= 72:
             widths = [18, 4, 8, 7, 8, 10]
@@ -1818,7 +1865,7 @@ def notify_results(results, ok_count, bad_count):
                 lines.append('%s：%s' % (r.get('display') or '(%d)' % r.get('index', 0), r.get('reason') or '失败'))
         send('粉象生活每日任务 v%s' % __version__, '\n'.join(lines))
     except Exception as e:
-        say('通知发送失败：%s' % type(e).__name__)
+        say('通知发送失败：%s' % friendly_error(e))
 
 
 # ---------------------------------------------------------------------------
@@ -1885,7 +1932,7 @@ def main():
     try:
         accounts = parse_accounts()
     except ValueError as e:
-        say(cut('%s 配置解析失败：%s' % (BAD, e), WIDTH - 1))
+        say(cut('%s 配置解析失败：%s' % (BAD, friendly_error(e)), WIDTH - 1))
         return 1
     if not accounts:
         say(cut('%s 未配置凭据：请设置 FXS_TOKEN / FXS_H5_TOKEN / FXS_UID / FXS_DID，或提供 FXS_CONFIG_FILE / fx_token.json' % BAD, WIDTH - 1))
@@ -1893,11 +1940,10 @@ def main():
     try:
         _sign_api_config()
     except SignApiError as e:
-        say(cut('%s %s' % (BAD, e), WIDTH - 1))
+        say(cut('%s %s' % (BAD, friendly_error(e)), WIDTH - 1))
         return 1
 
-    rule()
-    say(paint('粉象生活每日任务 v%s' % __version__, '1'))
+    say(paint('▸ 粉象生活每日任务 v%s' % __version__, '1'))
     results = []
     started = time.time()
     for i, acc in enumerate(accounts, start=1):
@@ -1912,14 +1958,14 @@ def main():
         except Exception as e:
             # 保留异常前已经实时打印并写入 result 的动作/备注，避免汇总丢失已执行事实
             result['ok'] = False
-            result['reason'] = '未处理异常：%s: %s' % (type(e).__name__, e)
+            result['reason'] = '未处理异常：%s' % friendly_error(e)
         reporter.finish(result)
         results.append(result)
     ok, bad = print_summary(results, time.time() - started)
     try:
         remark_msg = sync_env_remarks(results)
     except Exception as e:
-        remark_msg = '%s 备注同步失败：%s' % (BAD, type(e).__name__)
+        remark_msg = '%s 备注同步失败：%s' % (BAD, friendly_error(e))
     if remark_msg:
         say(cut(remark_msg, WIDTH - 1))
     notify_results(results, ok, bad)
